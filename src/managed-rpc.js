@@ -1,12 +1,28 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 
-import { parseJson } from './util.js';
+import { label, parseJson } from './util.js';
 
 const START_TIMEOUT = 45_000;
 export const TURN_TIMEOUT = 30 * 60_000;
 
-export class UserActionRequired extends Error {}
+const TITLE_MAX = 120;
+
+export class UserActionRequired extends Error {
+  constructor(message, { toolKind = null } = {}) {
+    super(message);
+    this.toolKind = toolKind;
+  }
+}
+
+// 只取類型與名稱，工具參數可能含機密，不放進會轉寄給派工端的錯誤訊息
+const actionRequired = (method, params) => {
+  if (method !== 'session/request_permission') return new UserActionRequired(`${method} 需要使用者確認。`);
+  const toolKind = params?.toolCall?.kind ?? 'other';
+  const title = label(params?.toolCall?.title, TITLE_MAX);
+  const detail = title ? `工具類型 ${toolKind}：「${title}」` : `工具類型 ${toolKind}`;
+  return new UserActionRequired(`${method} 需要使用者確認（${detail}）。`, { toolKind });
+};
 
 export const openManagedRpc = ({ executable, args, kind }, { cwd, env, spawnFn = spawn, approve = () => null }) => {
   const child = spawnFn(executable, args, { cwd, env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -61,7 +77,7 @@ export const openManagedRpc = ({ executable, args, kind }, { cwd, env, spawnFn =
         ? { result: { outcome: { outcome: 'cancelled' } } }
         : { error: { code: requiresUser ? -32000 : -32601, message: 'Request requires an interactive client' } };
       send({ id, ...response });
-      if (requiresUser) fail(new UserActionRequired(`${method} 需要使用者確認。`));
+      if (requiresUser) fail(actionRequired(method, params));
       return;
     }
     if (method) {

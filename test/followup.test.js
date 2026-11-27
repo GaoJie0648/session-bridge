@@ -215,6 +215,31 @@ describe('managed permission auto-approval', () => {
     }
   });
 
+  test('names the blocked tool kind and title without leaking its arguments', async () => {
+    const child = new EventEmitter();
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    const rpc = openManagedRpc({ kind: 'acp' }, { spawnFn: () => child, approve: permissionApprover(['read']) });
+    try {
+      const pending = rpc.request('session/prompt', {});
+      const params = {
+        ...permission('other'),
+        toolCall: { toolCallId: 't', kind: 'other', title: 'session-bridge/read_session', rawInput: { secret: 'TOKEN-123' } },
+      };
+      child.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'session/request_permission', params })}\n`);
+      const error = await pending.catch((caught) => caught);
+      assert.ok(error instanceof UserActionRequired);
+      assert.match(error.message, /工具類型 other/);
+      assert.match(error.message, /session-bridge\/read_session/);
+      assert.doesNotMatch(error.message, /TOKEN-123/);
+      assert.equal(error.toolKind, 'other');
+    } finally {
+      rpc.close();
+      child.emit('close', 0);
+    }
+  });
+
   test('task auto_approve is limited to the kinds allowed in config', async () => {
     await saveConfig({ managed: { autoApprove: ['read', 'search'] } }, home);
     const store = createTaskStore(home);
