@@ -197,8 +197,8 @@ export const runCli = async (argv = process.argv.slice(2), { home = defaultHome(
       mailbox,
       address: { source, id: sessionId },
       isAbandoned: () => false,
-      sleep: () => new Promise((resolve) => setTimeout(resolve, pollMs)),
-      maxPolls: Math.max(1, Math.ceil((timeoutSec * 1000) / pollMs)),
+      pollMs,
+      maxWaitMs: timeoutSec * 1000,
     });
     return messages.length > 0 ? `${messages.join('\n\n---\n\n')}\n` : '等待逾時，沒有新訊息。\n';
   }

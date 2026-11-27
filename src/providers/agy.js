@@ -175,7 +175,9 @@ const describeSession = async (id, file, home) => {
 
 const lookup = async (root, id, home) => {
   if (!UUID_PATTERN.test(id)) return null;
-  const file = path.join(root, id, '.system_generated', 'logs', 'transcript.jsonl');
+  const sessionDir = path.join(root, id);
+  if (!(await fsp.lstat(sessionDir).catch(() => null))?.isDirectory()) return null;
+  const file = path.join(sessionDir, '.system_generated', 'logs', 'transcript.jsonl');
   return fs.existsSync(file) ? describeSession(id, file, home) : null;
 };
 
