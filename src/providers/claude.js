@@ -168,6 +168,16 @@ const describeSession = async (file) => {
   };
 };
 
+const lookup = async (root, id) => {
+  if (!UUID_PATTERN.test(id)) return null;
+  for (const project of await fsp.readdir(root, { withFileTypes: true })) {
+    if (!project.isDirectory()) continue;
+    const file = path.join(root, project.name, id + '.jsonl');
+    if ((await fsp.lstat(file).catch(() => null))?.isFile()) return describeSession(file);
+  }
+  return null;
+};
+
 export const listClaudeSessions = async (root = defaultClaudeRoot()) => {
   if (!fs.existsSync(root)) return [];
   const projects = (await fsp.readdir(root, { withFileTypes: true })).filter((dirent) => dirent.isDirectory());
@@ -211,6 +221,7 @@ export const createClaudeProvider = ({ root, env = process.env, platform = proce
       isWithin(cwd, dir) && isWithin(dir, cwd));
     return project?.[1]?.hasTrustDialogAccepted;
   },
+  findSession: (id) => orElse(lookup, null)(root ?? defaultClaudeRoot(env), id.toLowerCase()),
   listSessions: () => listClaudeSessions(root ?? defaultClaudeRoot(env)),
   readEntries: readClaudeEntries,
   readUsage: readClaudeUsage,

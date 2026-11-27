@@ -117,6 +117,13 @@ const describeSession = async (file, titles) => {
   };
 };
 
+const lookup = async (root, id) => {
+  if (!UUID_PATTERN.test(id)) return null;
+  const entries = await fsp.readdir(path.join(root, 'sessions'), { recursive: true, withFileTypes: true });
+  const hit = entries.find((entry) => entry.isFile() && entry.name.endsWith('-' + id + '.jsonl'));
+  return hit ? describeSession(path.join(hit.parentPath, hit.name), await readTitles(root)) : null;
+};
+
 export const listCodexSessions = async (root = defaultCodexRoot()) => {
   const dir = path.join(root, 'sessions');
   if (!fs.existsSync(dir)) return [];
@@ -176,6 +183,7 @@ export const createCodexProvider = ({
   idPattern: UUID_PATTERN,
   supportsInboxWaiter: false,
   deliverMessage: deliver ?? createCodexQueue(env, platform),
+  findSession: (id) => orElse(lookup, null)(root ?? defaultCodexRoot(env), id.toLowerCase()),
   listSessions: () => listCodexSessions(root ?? defaultCodexRoot(env)),
   readEntries: readCodexEntries,
   readUsage: readCodexUsage,

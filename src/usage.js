@@ -1,3 +1,4 @@
+import { lookupSession } from './providers/registry.js';
 import { orElse } from './util.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -23,8 +24,7 @@ export const createUsageTools = ({ registry, taskStore }) => {
       const sessionId = task.sessions?.[task.provider];
       if (sessionId && registry.has(task.provider)) {
         const provider = registry.get(task.provider);
-        const sessions = await provider.listSessions();
-        const found = sessions.find((item) => item.id.toLowerCase() === sessionId.toLowerCase());
+        const found = await lookupSession(provider, sessionId);
         if (found && provider.readUsage) {
           liveUsage = await orElse(provider.readUsage, task.usage)(found.file);
         }
@@ -42,8 +42,7 @@ export const createUsageTools = ({ registry, taskStore }) => {
 
     if (source && id) {
       const provider = registry.get(source);
-      const sessions = await provider.listSessions();
-      const found = sessions.find((item) => item.id.toLowerCase() === id.toLowerCase());
+      const found = await lookupSession(provider, id);
       if (!found) throw new Error(`找不到 ${source} session：${id}`);
       const usage = provider.readUsage ? await provider.readUsage(found.file) : null;
       return {
