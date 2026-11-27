@@ -40,6 +40,36 @@ describe('cross-process file lock', () => {
     assert.equal(await withFileLock(file, async () => 'taken', { pollMs: 5 }), 'taken');
   });
 
+  test('does not delete a lock that another holder took over in the meantime', async () => {
+    await withFileLock(file, async () => {
+      fs.writeFileSync(file, JSON.stringify({ pid: process.pid, at: Date.now(), token: 'someone-else' }));
+    });
+    assert.match(fs.readFileSync(file, 'utf8'), /someone-else/);
+  });
+
+  test('two waiters taking over one dead lock still run one at a time', async () => {
+    fs.writeFileSync(file, JSON.stringify({ pid: 2 ** 31 - 2, at: Date.now(), token: 'dead' }));
+    let inside = 0;
+    let overlap = false;
+    const job = () => withFileLock(file, async () => {
+      inside += 1;
+      if (inside > 1) overlap = true;
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      inside -= 1;
+    }, { pollMs: 1 });
+
+    await Promise.all([job(), job(), job()]);
+
+    assert.equal(overlap, false);
+  });
+
+  test('treats an old empty lock file left by an interrupted writer as stale', async () => {
+    fs.writeFileSync(file, '');
+    const old = new Date(Date.now() - 60_000);
+    fs.utimesSync(file, old, old);
+    assert.equal(await withFileLock(file, async () => 'taken', { pollMs: 5, timeoutMs: 200 }), 'taken');
+  });
+
   test('gives up with a clear error when the holder keeps the lock too long', async () => {
     fs.writeFileSync(file, JSON.stringify({ pid: process.pid, at: Date.now() }));
     await assert.rejects(withFileLock(file, async () => 'never', { pollMs: 5, timeoutMs: 30 }), /忙碌/);

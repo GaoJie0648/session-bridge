@@ -271,6 +271,47 @@ describe('automatic report survives delivery failures', () => {
     assert.equal(sent.delivery, 'uncertain');
   });
 
+  test('treats a delivery interrupted midway as uncertain instead of sending it again', async () => {
+    await askAgy();
+    failWith(new Error('codex queue 失敗'));
+    await messaging.onStop({ ...AGY, lastMessage: '設定沒問題。' });
+    const [pending] = await mailbox.list(CODEX, 'pending');
+    await mailbox.noteDelivery(CODEX, pending.id, 'delivering');
+    setup();
+
+    await messaging.send({ from: CLAUDE, to: CODEX, text: '下一則' });
+
+    assert.equal(queued.filter(({ text }) => /設定沒問題。/.test(text)).length, 0);
+    const reply = (await mailbox.list(CODEX, 'done')).find((message) => message.id === pending.id);
+    assert.equal(reply.delivery, 'uncertain');
+  });
+
+  test('clears a delivery note left behind after its message was already closed', async () => {
+    await askAgy();
+    await messaging.onStop({ ...AGY, lastMessage: '設定沒問題。' });
+    const [reply] = await mailbox.list(CODEX, 'done');
+    await mailbox.noteDelivery(CODEX, reply.id, 'delivered');
+
+    await messaging.send({ from: CLAUDE, to: CODEX, text: '下一則' });
+
+    assert.equal(await mailbox.deliveryOf(CODEX, reply.id), null);
+  });
+
+  test('stores the reply and returns quickly when the recipient is busy', async () => {
+    await askAgy();
+    setup({ autoLockWaitMs: 30 });
+    const lockFile = path.join(root, `codex-${CODEX.id}`, 'deliver.lock');
+    fs.mkdirSync(path.dirname(lockFile), { recursive: true });
+    fs.writeFileSync(lockFile, JSON.stringify({ pid: process.pid, at: Date.now(), token: 'busy' }));
+
+    const forwarded = await messaging.onStop({ ...AGY, lastMessage: '設定沒問題。' });
+
+    assert.deepEqual(forwarded.map((to) => to.source), ['codex']);
+    assert.equal((await mailbox.list(AGY, 'active')).length, 0);
+    assert.equal((await mailbox.list(CODEX, 'pending')).length, 1);
+    assert.equal(queued.length, 0);
+  });
+
   test('leaves the request active when the reply cannot be stored', async () => {
     await askAgy();
     setup({ mailbox: { ...mailbox, add: async () => { throw new Error('磁碟已滿'); } } });

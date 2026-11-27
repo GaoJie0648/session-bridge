@@ -96,8 +96,20 @@ export const createMailbox = (root = defaultMailboxRoot()) => {
   const clearDelivery = (address, messageId) => retryBusy(() => fs.unlink(deliveryFile(address, messageId)))
     .catch(ifMissing(undefined));
 
+  /** 訊息已不在 pending 卻還留著的投遞紀錄（搬檔後、清除紀錄前中斷），回傳 { id, delivery } */
+  const orphanDeliveries = async (address) => {
+    const dir = stateDir(address, 'pending');
+    const names = await fs.readdir(dir).catch(ifMissing([]));
+    const orphans = names.filter((name) => name.endsWith('.json.delivered') && !names.includes(name.slice(0, -'.delivered'.length)));
+    return Promise.all(orphans.map(async (name) => ({
+      id: name.slice(0, -'.json.delivered'.length),
+      delivery: await fs.readFile(path.join(dir, name), 'utf8').catch(ifMissing(null)),
+    })));
+  };
+
   /** 同一個信箱的同一類工作跨程序依序執行，kind 只用固定字串 */
-  const withLock = (address, kind, action) => withFileLock(path.join(boxDir(address), `${kind}.lock`), action);
+  const withLock = (address, kind, action, options) =>
+    withFileLock(path.join(boxDir(address), `${kind}.lock`), action, options);
 
   /** 刪除早於 before（毫秒時間戳）的已完成訊息 */
   const prune = async (address, before) => {
@@ -128,7 +140,7 @@ export const createMailbox = (root = defaultMailboxRoot()) => {
 
   return {
     root, list, add, move, mark, prune, find, claimWaiter, waiterToken, withLock,
-    noteDelivery, deliveryOf, clearDelivery,
+    noteDelivery, deliveryOf, clearDelivery, orphanDeliveries,
     newDir: (address) => stateDir(address, 'new'),
   };
 };

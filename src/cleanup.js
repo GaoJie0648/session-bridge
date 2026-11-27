@@ -58,7 +58,9 @@ export const pruneStorage = async ({
         stats.messagesRemoved += 1;
       }
     }
-    const counts = await Promise.all(STATES.map(async (state) => (await listEntries(path.join(boxDir, state))).length));
+    // 只算訊息本身，殘留的投遞紀錄不該讓過期信箱一直留著
+    const counts = await Promise.all(STATES.map(async (state) =>
+      (await listEntries(path.join(boxDir, state))).filter((file) => file.name.endsWith('.json')).length));
     const hasMessages = counts.some((count) => count > 0);
     if (!hasMessages) {
       const waiterStat = await fs.stat(path.join(boxDir, 'waiter')).catch(() => null);

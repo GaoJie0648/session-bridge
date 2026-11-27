@@ -1,14 +1,15 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 
+import { ACP_TOOL_KINDS } from './config.js';
 import { label, parseJson } from './util.js';
 
 const START_TIMEOUT = 45_000;
 export const TURN_TIMEOUT = 30 * 60_000;
 
 const TITLE_MAX = 120;
-// 只接受像 server/tool 這種識別碼；含空白的自由文字可能夾帶指令或 token
-const TOOL_ID = /^[\w.-]+(?:\/[\w.-]+)*$/;
+// 只接受至少含一個斜線的 server/tool 識別碼；單一字串或含空白的自由文字可能就是 token 或指令
+const TOOL_ID = /^[\w.-]+(?:\/[\w.-]+)+$/;
 
 export class UserActionRequired extends Error {
   constructor(message, { toolKind = null } = {}) {
@@ -20,7 +21,8 @@ export class UserActionRequired extends Error {
 // 只取類型與名稱，工具參數可能含機密，不放進會轉寄給派工端的錯誤訊息
 const actionRequired = (method, params) => {
   if (method !== 'session/request_permission') return new UserActionRequired(`${method} 需要使用者確認。`);
-  const toolKind = params?.toolCall?.kind ?? 'other';
+  const reported = params?.toolCall?.kind;
+  const toolKind = ACP_TOOL_KINDS.includes(reported) ? reported : 'other';
   const raw = label(params?.toolCall?.title, TITLE_MAX);
   const title = TOOL_ID.test(raw) ? raw : '';
   const detail = title ? `工具類型 ${toolKind}：「${title}」` : `工具類型 ${toolKind}`;

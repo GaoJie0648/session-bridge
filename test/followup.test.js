@@ -240,7 +240,7 @@ describe('managed permission auto-approval', () => {
     }
   });
 
-  test('leaves out a free-text title that could carry a command or token', async () => {
+  const blockedBy = async (toolCall) => {
     const child = new EventEmitter();
     child.stdin = new PassThrough();
     child.stdout = new PassThrough();
@@ -248,16 +248,25 @@ describe('managed permission auto-approval', () => {
     const rpc = openManagedRpc({ kind: 'acp' }, { spawnFn: () => child });
     try {
       const pending = rpc.request('session/prompt', {});
-      const params = { ...permission('execute'), toolCall: { toolCallId: 't', kind: 'execute', title: 'curl -H "Authorization: TOKEN-123" x' } };
-      child.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: 6, method: 'session/request_permission', params })}
-`);
-      const error = await pending.catch((caught) => caught);
-      assert.match(error.message, /工具類型 execute/);
-      assert.doesNotMatch(error.message, /TOKEN-123|curl/);
+      const params = { ...permission(toolCall.kind), toolCall: { toolCallId: 't', ...toolCall } };
+      child.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: 6, method: 'session/request_permission', params })}\n`);
+      return await pending.catch((caught) => caught);
     } finally {
       rpc.close();
       child.emit('close', 0);
     }
+  };
+
+  test('leaves out a free-text title that could carry a command or token', async () => {
+    const error = await blockedBy({ kind: 'execute', title: 'curl -H "Authorization: TOKEN-123" x' });
+    assert.match(error.message, /工具類型 execute/);
+    assert.doesNotMatch(error.message, /TOKEN-123|curl/);
+  });
+
+  test('shows neither a bare word title nor an unknown tool kind', async () => {
+    const error = await blockedBy({ kind: 'weird kind', title: 'TOKEN-123' });
+    assert.match(error.message, /工具類型 other/);
+    assert.doesNotMatch(error.message, /TOKEN-123|weird/);
   });
 
   test('task auto_approve is limited to the kinds allowed in config', async () => {

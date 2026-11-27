@@ -14,6 +14,9 @@ const RATE_WINDOW_MS = 60 * 60 * 1000;
 const DONE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const NO_TEXT_REPLY = '（對方的回合已結束，但沒有文字回覆。）';
 const MARKER = /\[session-bridge:(\d+-[0-9a-f]{8})\]/g;
+// Stop hook 有執行時限（agy 30 秒），回覆先存進 pending，收件端忙碌時不久等
+const AUTO_LOCK_WAIT_MS = 5000;
+const STOP_LOCK_WAIT_MS = 10_000;
 
 const same = (a, b) => a.source === b.source && a.id.toLowerCase() === b.id.toLowerCase();
 const nameOf = ({ source, id }) => `${source} ${id}`;
@@ -59,6 +62,7 @@ export const renderMessage = (message) => {
  *   findSession?: (source: string, id: string) => Promise<{ source: string, id: string, cwd?: string }>,
  *   pairLimit?: number,
  *   recipientLimit?: number,
+ *   autoLockWaitMs?: number,
  * }} config
  */
 export const createMessaging = ({
@@ -68,6 +72,7 @@ export const createMessaging = ({
   findSession,
   pairLimit = PAIR_LIMIT,
   recipientLimit = RECIPIENT_LIMIT,
+  autoLockWaitMs = AUTO_LOCK_WAIT_MS,
 }) => {
   const deliverOf = (source) => {
     if (registry?.has(source)) return registry.get(source).deliverMessage ?? null;
@@ -105,10 +110,24 @@ export const createMessaging = ({
     await mailbox.noteDelivery(to, id, delivery);
     try {
       await mailbox.move(to, id, 'pending', 'done');
-      if (delivery === 'uncertain') await mailbox.mark(to, id, 'done', { delivery }).catch(logError);
+      if (delivery === 'uncertain') await mailbox.mark(to, id, 'done', { delivery });
       await mailbox.clearDelivery(to, id);
     } catch (error) {
       logError(error);
+    }
+  };
+
+  // 搬檔後中斷留下的紀錄：補寫不確定狀態再清掉，讓狀態查詢與清理都正確
+  const sweepOrphans = async (to) => {
+    for (const { id, delivery } of await mailbox.orphanDeliveries(to)) {
+      try {
+        if (delivery === 'uncertain' && (await mailbox.find(to, id))?.state === 'done') {
+          await mailbox.mark(to, id, 'done', { delivery });
+        }
+        await mailbox.clearDelivery(to, id);
+      } catch (error) {
+        logError(error);
+      }
     }
   };
 
@@ -116,14 +135,19 @@ export const createMessaging = ({
   const attempt = async (deliver, message) => {
     const noted = await mailbox.deliveryOf(message.to, message.id);
     if (noted) {
-      await settle(message, noted);
+      // 上次投遞到一半程序就結束了，對方可能已經收到
+      await settle(message, noted === 'delivering' ? 'uncertain' : noted);
       return true;
     }
+    await mailbox.noteDelivery(message.to, message.id, 'delivering');
     try {
       await deliver(message.to.id, renderMessage(message));
     } catch (error) {
       logError(error);
-      if (!error.uncertain) return false;
+      if (!error.uncertain) {
+        await mailbox.clearDelivery(message.to, message.id);
+        return false;
+      }
       await settle(message, 'uncertain');
       return true;
     }
@@ -131,12 +155,15 @@ export const createMessaging = ({
     return true;
   };
 
-  /** 依寄出順序重送，遇到失敗就停，讓後面的訊息不會跑到前面 */
-  const deliverPending = async (to, deliver) => {
-    for (const message of await mailbox.list(to, 'pending')) {
-      if (!(await attempt(deliver, message))) return false;
+  /** 依寄出順序重送，遇到失敗就停；每送完一則重新列出，等鎖期間新存入的回覆也會一起送 */
+  const deliverPending = async (to, deliver, seen = new Set()) => {
+    const next = (await mailbox.list(to, 'pending')).find((message) => !seen.has(message.id));
+    if (!next) {
+      await sweepOrphans(to);
+      return true;
     }
-    return true;
+    if (!(await attempt(deliver, next))) return false;
+    return deliverPending(to, deliver, new Set([...seen, next.id]));
   };
 
   // 結果不確定時保留訊息並標記，讓狀態查詢如實回報；明確失敗才撤回；清理失敗不能蓋掉原本的錯誤
@@ -149,13 +176,16 @@ export const createMessaging = ({
     }
   };
 
+  // 回覆先存進 pending；收件端忙碌時留給持鎖者或下一次寄信重送，不讓 Stop hook 卡到被終止
+  const postAuto = async (draft, deliver) => {
+    const message = await mailbox.add(draft, 'pending');
+    await mailbox.withLock(draft.to, 'deliver', () => deliverPending(draft.to, deliver), { timeoutMs: autoLockWaitMs })
+      .catch(logError);
+    return message;
+  };
+
   const postDirect = async (draft, deliver) => {
     const flushed = await deliverPending(draft.to, deliver);
-    if (draft.auto) {
-      const message = await mailbox.add(draft, 'pending');
-      if (flushed) await attempt(deliver, message);
-      return message;
-    }
     if (!flushed) {
       throw new Error(`${nameOf(draft.to)} 的佇列目前無法接收，先前的自動回覆尚未送出；請稍後再寄。`);
     }
@@ -174,6 +204,7 @@ export const createMessaging = ({
   const post = (draft) => {
     const deliver = deliverOf(draft.to.source);
     if (!deliver) return mailbox.add(draft, 'new');
+    if (draft.auto) return postAuto(draft, deliver);
     return mailbox.withLock(draft.to, 'deliver', () => postDirect(draft, deliver));
   };
 
@@ -244,7 +275,7 @@ export const createMessaging = ({
     const answered = active.filter((message) => replied.some((to) => same(to, message.from)));
     await moveAll(self, answered, 'active', () => 'done');
     return replied;
-  });
+  }, { timeoutMs: STOP_LOCK_WAIT_MS });
 
   return { send, post, takeNew, onPromptSubmit, onStop };
 };
