@@ -1,5 +1,8 @@
 import { lookupSession } from './providers/registry.js';
-import { orElse } from './util.js';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { defaultHome } from './config.js';
+import { atomicJson, orElse, readJsonOr } from './util.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -13,10 +16,66 @@ const emptyTotals = () => ({
   latestRateLimits: null,
 });
 
+const readCached = async (provider, file, cache) => {
+  if (!provider.readUsage) return {};
+  const stat = await fs.stat(file).catch(() => null);
+  const saved = cache?.[file];
+  if (stat && saved?.size === stat.size && saved.mtimeMs === stat.mtimeMs && saved.usage) {
+    return { usage: saved.usage };
+  }
+  const usage = await orElse(provider.readUsage, null)(file);
+  const entry = stat && usage ? [file, { size: stat.size, mtimeMs: stat.mtimeMs, usage }] : null;
+  return { usage, entry };
+};
+
+const summarize = async (provider, cutoff, cache) => {
+  const sessions = (await orElse(provider.listSessions, [])())
+    .filter((item) => Date.parse(item.updatedAt) >= cutoff)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  let totals = emptyTotals();
+  const changes = [];
+  for (const session of sessions) {
+    const { usage, entry } = await readCached(provider, session.file, cache);
+    if (entry) changes.push(entry);
+    if (!usage) continue;
+    totals = {
+      sessions: totals.sessions + 1,
+      turns: totals.turns + Number(usage.turns ?? 0),
+      inputTokens: totals.inputTokens + Number(usage.inputTokens ?? 0),
+      outputTokens: totals.outputTokens + Number(usage.outputTokens ?? 0),
+      cacheReadTokens: totals.cacheReadTokens + Number(usage.cacheReadTokens ?? 0),
+      latestModel: totals.latestModel || usage.model || null,
+      latestRateLimits: totals.latestRateLimits || usage.rateLimits || null,
+    };
+  }
+  return { totals, changes };
+};
+
+const getSummary = async (registry, home, source, days) => {
+  const cutoff = Date.now() - Math.max(1, Math.min(90, days)) * DAY_MS;
+  const providers = source && source !== 'all' ? [registry.get(source)] : registry.all();
+  const file = path.join(home, 'cache', 'usage.json');
+  const cache = await readJsonOr(file, {}).catch(() => ({}));
+  const results = [];
+  for (const provider of providers) {
+    results.push({ name: provider.name, ...await summarize(provider, cutoff, cache) });
+  }
+  const changes = results.flatMap((result) => result.changes);
+  if (changes.length) {
+    await atomicJson(file, { ...cache, ...Object.fromEntries(changes) }).catch(() => {});
+  }
+  const summary = Object.fromEntries(results.map(({ name, totals }) => [name, totals]));
+  return {
+    scope: 'summary',
+    days,
+    providers: summary,
+  };
+};
+
 /**
  * 輕量用量查詢：支援查單一 task、單一 session，或近期各 provider 彙總
  */
-export const createUsageTools = ({ registry, taskStore }) => {
+export const createUsageTools = ({ registry, taskStore, home = defaultHome() }) => {
   const getUsage = async ({ task_id, source, id, days = 7 } = {}) => {
     if (task_id) {
       const task = await taskStore.read(task_id);
@@ -55,33 +114,7 @@ export const createUsageTools = ({ registry, taskStore }) => {
       };
     }
 
-    const cutoff = Date.now() - Math.max(1, Math.min(90, days)) * DAY_MS;
-    const providers = source && source !== 'all' ? [registry.get(source)] : registry.all();
-    const summary = {};
-    for (const provider of providers) {
-      const totals = emptyTotals();
-      const sessions = (await orElse(provider.listSessions, [])())
-        .filter((item) => Date.parse(item.updatedAt) >= cutoff)
-        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-      for (const session of sessions) {
-        const usage = provider.readUsage ? await orElse(provider.readUsage, null)(session.file) : null;
-        if (!usage) continue;
-        totals.sessions += 1;
-        totals.turns += Number(usage.turns ?? 0);
-        totals.inputTokens += Number(usage.inputTokens ?? 0);
-        totals.outputTokens += Number(usage.outputTokens ?? 0);
-        totals.cacheReadTokens += Number(usage.cacheReadTokens ?? 0);
-        if (!totals.latestModel && usage.model) totals.latestModel = usage.model;
-        if (!totals.latestRateLimits && usage.rateLimits) totals.latestRateLimits = usage.rateLimits;
-      }
-      summary[provider.name] = totals;
-    }
-
-    return {
-      scope: 'summary',
-      days,
-      providers: summary,
-    };
+    return getSummary(registry, home, source, days);
   };
 
   return { getUsage };
