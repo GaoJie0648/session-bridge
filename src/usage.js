@@ -1,8 +1,9 @@
 import { lookupSession } from './providers/registry.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { defaultHome } from './config.js';
-import { atomicJson, orElse, readJsonOr } from './util.js';
+import { atomicJson, logError, orElse, readJsonOr } from './util.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -51,18 +52,44 @@ const summarize = async (provider, cutoff, cache) => {
   return { totals, changes };
 };
 
+const readCache = (file) => readJsonOr(file, {}).catch((error) => {
+  if (error instanceof SyntaxError) return {};
+  throw error;
+});
+
+const mergeCache = async (file, changes) => {
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  const lock = file + '.lock';
+  const deadline = Date.now() + 1000;
+  while (true) {
+    try {
+      await fs.mkdir(lock);
+      break;
+    } catch (error) {
+      if (error.code !== 'EEXIST' || Date.now() >= deadline) throw error;
+      await delay(20);
+    }
+  }
+  try {
+    const latest = await readCache(file);
+    await atomicJson(file, { ...latest, ...Object.fromEntries(changes) });
+  } finally {
+    await fs.rmdir(lock);
+  }
+};
+
 const getSummary = async (registry, home, source, days) => {
   const cutoff = Date.now() - Math.max(1, Math.min(90, days)) * DAY_MS;
   const providers = source && source !== 'all' ? [registry.get(source)] : registry.all();
   const file = path.join(home, 'cache', 'usage.json');
-  const cache = await readJsonOr(file, {}).catch(() => ({}));
+  const cache = await readCache(file).catch(() => ({}));
   const results = [];
   for (const provider of providers) {
     results.push({ name: provider.name, ...await summarize(provider, cutoff, cache) });
   }
   const changes = results.flatMap((result) => result.changes);
   if (changes.length) {
-    await atomicJson(file, { ...cache, ...Object.fromEntries(changes) }).catch(() => {});
+    await mergeCache(file, changes).catch(logError);
   }
   const summary = Object.fromEntries(results.map(({ name, totals }) => [name, totals]));
   return {

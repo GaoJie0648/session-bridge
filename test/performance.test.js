@@ -100,3 +100,25 @@ test('agy direct lookup excludes linked session directories just like listing', 
   assert.ok(!(await provider.listSessions()).some(({ id }) => id === linkedId));
   assert.equal(await provider.findSession(linkedId), null);
 });
+
+test('interleaved summaries retain both cache entries', async (t) => {
+  const fixture = createFixture();
+  t.after(fixture.cleanup);
+  const summary = (file, readUsage) => createUsageTools({
+    home: fixture.bridgeHome,
+    registry: { all: () => [{
+      name: 'test',
+      listSessions: async () => [{ file, updatedAt: new Date().toISOString() }],
+      readUsage,
+    }] },
+  }).getUsage();
+  const first = () => summary(fixture.agyFile, async () => ({ turns: 1 }));
+  await summary(fixture.claudeFile, async () => {
+    await first();
+    return { turns: 2 };
+  });
+  const file = path.join(fixture.bridgeHome, 'cache', 'usage.json');
+  const saved = JSON.parse(await fs.readFile(file, 'utf8'));
+  assert.equal(saved[fixture.agyFile]?.usage.turns, 1);
+  assert.equal(saved[fixture.claudeFile]?.usage.turns, 2);
+});
