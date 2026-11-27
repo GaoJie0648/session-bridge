@@ -1,8 +1,8 @@
 import { lookupSession } from './providers/registry.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { defaultHome } from './config.js';
+import { withFileLock } from './file-lock.js';
 import { atomicJson, logError, orElse, readJsonOr } from './util.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -57,26 +57,11 @@ const readCache = (file) => readJsonOr(file, {}).catch((error) => {
   throw error;
 });
 
-const mergeCache = async (file, changes) => {
-  await fs.mkdir(path.dirname(file), { recursive: true });
-  const lock = file + '.lock';
-  const deadline = Date.now() + 1000;
-  while (true) {
-    try {
-      await fs.mkdir(lock);
-      break;
-    } catch (error) {
-      if (error.code !== 'EEXIST' || Date.now() >= deadline) throw error;
-      await delay(20);
-    }
-  }
-  try {
-    const latest = await readCache(file);
-    await atomicJson(file, { ...latest, ...Object.fromEntries(changes) });
-  } finally {
-    await fs.rmdir(lock);
-  }
-};
+// 持有者當掉時檔案鎖會被接手，不會讓之後的快取永遠寫不進去
+const mergeCache = (file, changes) => withFileLock(`${file}.lock`, async () => {
+  const latest = await readCache(file);
+  await atomicJson(file, { ...latest, ...Object.fromEntries(changes) });
+}, { timeoutMs: 1000, pollMs: 20 });
 
 const getSummary = async (registry, home, source, days) => {
   const cutoff = Date.now() - Math.max(1, Math.min(90, days)) * DAY_MS;
