@@ -21,7 +21,8 @@ export const waitForMessages = async ({
     } catch {
       // 網路磁碟可能不支援監看，仍可由保底輪詢接收訊息。
     }
-    for (let poll = 0; poll < maxPolls && now() < deadline; poll += 1) {
+    let polls = 0;
+    while (polls < maxPolls && now() < deadline) {
       let changed = false;
       const event = new Promise((resolve) => {
         wake = () => { changed = true; resolve(); };
@@ -35,6 +36,7 @@ export const waitForMessages = async ({
       const timer = new AbortController();
       try {
         await Promise.race([event, sleep(Math.min(pollMs, remaining), timer.signal)]);
+        if (!changed) polls += 1;
       } finally {
         timer.abort();
       }

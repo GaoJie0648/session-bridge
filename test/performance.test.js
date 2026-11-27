@@ -122,3 +122,29 @@ test('interleaved summaries retain both cache entries', async (t) => {
   assert.equal(saved[fixture.agyFile]?.usage.turns, 1);
   assert.equal(saved[fixture.claudeFile]?.usage.turns, 2);
 });
+
+test('temporary file events wake the waiter without spending a fallback poll', async (t) => {
+  const fixture = createFixture();
+  t.after(fixture.cleanup);
+  let scans = 0;
+  let notify;
+  let timerSignal;
+  const messages = await waitForMessages({
+    mailbox: createMailbox(fixture.bridgeHome),
+    address: { source: 'claude', id: CLAUDE_ID },
+    watch: (_, listener) => {
+      notify = listener;
+      return Object.assign(new EventEmitter(), { close() {} });
+    },
+    messaging: { takeNew: async () => ++scans === 3 ? ['delivered'] : [] },
+    isAbandoned: () => false,
+    sleep: (_, signal) => {
+      timerSignal = signal;
+      queueMicrotask(notify);
+      return new Promise(() => {});
+    },
+    maxPolls: 1,
+  });
+  assert.deepEqual(messages, ['delivered']);
+  assert.equal(timerSignal.aborted, true);
+});
