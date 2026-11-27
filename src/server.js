@@ -5,6 +5,7 @@ import { z } from 'zod';
 
 import { ACP_TOOL_KINDS, EFFORT_LEVELS, EXECUTION_MODES, TERMINAL_MODES, defaultHome } from './config.js';
 import { MESSAGE_ID, createMailbox } from './mailbox.js';
+import { REQUEST_ID } from './receipts.js';
 import { createDefaultRegistry } from './providers/registry.js';
 import { createTaskStore } from './task-store.js';
 import { createTaskTools } from './tasks.js';
@@ -85,6 +86,8 @@ server.registerTool('search_sessions', {
 }, asResult(tools.searchSessions));
 
 const sessionId = (what) => z.string().max(128).describe(`${what}的 session id`);
+const requestId = z.string().regex(REQUEST_ID).optional()
+  .describe('選填的冪等鍵（英數字、- 與 _，最多 128 字）。逾時或斷線後用同一個 request_id 重送，不會重複執行，會回傳第一次的結果；內容不同時請換新的 id');
 
 server.registerTool('send_message', {
   description: `傳訊息給這台機器上另一個 ${providerNames.join(' / ')} session，用於交接工作、提問或回報結果。訊息會附上來源 session 定位，對方如需確認授權可直接用 read_session(roles=["user"]) 查證原話。只在使用者要求交接或協作時使用。`,
@@ -96,6 +99,7 @@ server.registerTool('send_message', {
     text: z.string().min(1).max(8000).describe('訊息內容'),
     expects_reply: z.boolean().optional()
       .describe('是否要對方回覆。true：對方回合結束時的最後回覆會自動送回來；false：純通知。省略時，新交辦為 true，回覆來信為 false'),
+    request_id: requestId,
   },
   annotations: instructsAnotherAgent,
 }, asResult(tools.sendMessage));
@@ -139,6 +143,7 @@ server.registerTool('start_task', {
     auto_approve: autoApproveSchema,
     from_source: source.optional().describe('發起端工具，與 from_id 一起提供時會在完成後自動回報'),
     from_id: z.string().max(128).optional().describe('發起端 session id'),
+    request_id: requestId,
   },
   annotations: instructsAnotherAgent,
 }, jsonResult(tasks.start));
@@ -154,6 +159,7 @@ server.registerTool('resume_task', {
     terminal_mode: terminalModeSchema,
     execution_mode: executionModeSchema,
     auto_approve: autoApproveSchema,
+    request_id: requestId,
   },
   annotations: instructsAnotherAgent,
 }, jsonResult(tasks.resume));

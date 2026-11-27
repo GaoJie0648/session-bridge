@@ -1,5 +1,6 @@
 import { createMessaging } from './messaging.js';
 import { createDefaultRegistry } from './providers/registry.js';
+import { createReceipts } from './receipts.js';
 import { isWithin, oneLine, orElse, truncate } from './util.js';
 
 const DETAIL_MAX = 20000;
@@ -59,6 +60,7 @@ export const createTools = ({
   defaultCwd,
   mailbox,
   deliverToCodex,
+  receipts,
 }) => {
   const providers = registry ?? createDefaultRegistry({
     codexRoot,
@@ -139,14 +141,19 @@ export const createTools = ({
   };
 
   const messaging = createMessaging({ mailbox, registry: providers, findSession });
+  const sendReceipts = receipts ?? createReceipts(mailbox?.root);
 
-  const sendMessage = ({ from_source, from_id, to_source, to_id, text, expects_reply }) =>
-    messaging.send({
-      from: { source: from_source, id: from_id },
-      to: { source: to_source, id: to_id },
-      text,
-      expectsReply: expects_reply,
-    });
+  const sendMessage = ({ request_id, ...params }) => sendReceipts.runOnce({
+    op: 'send_message',
+    scope: `${params.from_source}:${String(params.from_id).toLowerCase()}`,
+    requestId: request_id,
+    params,
+  }, () => messaging.send({
+    from: { source: params.from_source, id: params.from_id },
+    to: { source: params.to_source, id: params.to_id },
+    text: params.text,
+    expectsReply: params.expects_reply,
+  }));
 
   const checkInbox = async ({ source = 'claude', id }) => {
     const session = await findSession(source, id);

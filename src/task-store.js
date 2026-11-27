@@ -38,7 +38,9 @@ export const createTaskStore = (root = defaultHome()) => {
     autoApprove = [],
     from,
     validProviders,
+    id = randomUUID(),
   }) => {
+    if (!UUID_PATTERN.test(String(id))) throw new Error('無效的 task id');
     if (validProviders && !validProviders.includes(provider)) {
       throw new Error(`不支援的 provider：${provider}（可用：${validProviders.join('、')}）`);
     }
@@ -53,7 +55,7 @@ export const createTaskStore = (root = defaultHome()) => {
     }
     const now = new Date().toISOString();
     const task = {
-      id: randomUUID(),
+      id: id.toLowerCase(),
       provider,
       cwd: await fs.realpath(cwd),
       prompt,

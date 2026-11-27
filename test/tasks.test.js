@@ -70,6 +70,53 @@ describe('terminal launcher commands', () => {
   });
 });
 
+describe('request_id makes task dispatch idempotent', () => {
+  const makeTasks = () => {
+    const launched = [];
+    const store = createTaskStore(home);
+    const registry = createDefaultRegistry({
+      codexRoot: fixture.codexRoot,
+      claudeRoot: fixture.claudeRoot,
+      agyRoot: fixture.agyRoot,
+      home,
+      env: { ...process.env, SESSION_BRIDGE_CLAUDE: 'claude.exe', SESSION_BRIDGE_CODEX: 'codex.exe', SESSION_BRIDGE_AGY: 'agy.exe' },
+    });
+    const tasks = createTaskTools({
+      store,
+      registry,
+      defaultCwd: workdir,
+      launcher: async (opts) => {
+        launched.push(opts);
+        return { launcher: `wt:${opts.mode}`, pid: 1234 };
+      },
+    });
+    return { tasks, store, launched };
+  };
+  const startArgs = { provider: 'codex', execution_mode: 'terminal', prompt: '補上測試', from_source: 'claude', from_id: CLAUDE_ID };
+
+  test('start_task with the same request_id launches once and returns the same task', async () => {
+    const { tasks, store, launched } = makeTasks();
+    const first = await tasks.start({ ...startArgs, cwd: workdir, request_id: 'start-1' });
+    const second = await tasks.start({ ...startArgs, cwd: workdir, request_id: 'start-1' });
+
+    assert.equal(second.id, first.id);
+    assert.equal(launched.length, 1);
+    assert.equal((await store.list()).length, 1);
+  });
+
+  test('resume_task with the same request_id appends the follow-up only once', async () => {
+    const { tasks, store, launched } = makeTasks();
+    const task = await tasks.start({ ...startArgs, cwd: workdir });
+    await store.update(task.id, { status: 'completed' });
+
+    await tasks.resume({ id: task.id, prompt: '再補一個案例', request_id: 'resume-1' });
+    await tasks.resume({ id: task.id, prompt: '再補一個案例', request_id: 'resume-1' });
+
+    assert.equal(launched.length, 2);
+    assert.equal((await store.read(task.id)).prompt.match(/再補一個案例/g).length, 1);
+  });
+});
+
 describe('foreground task dispatch, model/effort, and hook lifecycle', () => {
   test('dispatches tasks with model/effort overrides and config defaults across all 3 providers', async () => {
     await saveConfig({

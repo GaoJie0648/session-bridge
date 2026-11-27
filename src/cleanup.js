@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import { defaultHome, loadConfig } from './config.js';
 import { STATES } from './mailbox.js';
+import { createReceipts } from './receipts.js';
 import { atomicJson, readJsonOr } from './util.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -25,7 +26,7 @@ export const pruneStorage = async ({
   doneMessagesDays = 7,
   now = Date.now(),
 } = {}) => {
-  const stats = { tasksRemoved: 0, messagesRemoved: 0, mailboxesRemoved: 0 };
+  const stats = { tasksRemoved: 0, messagesRemoved: 0, mailboxesRemoved: 0, receiptsRemoved: 0 };
   const taskCutoff = now - tasksDays * DAY_MS;
   const msgCutoff = now - doneMessagesDays * DAY_MS;
 
@@ -45,7 +46,7 @@ export const pruneStorage = async ({
 
   // 2. 清理過期 done 訊息與只剩過期 waiter 的空信箱目錄
   // 保護舊版房間資料，避免將其當作空信箱刪除。
-  const reserved = new Set(['tasks', 'meta', 'rooms', 'config.json', 'cleanup-state.json']);
+  const reserved = new Set(['tasks', 'meta', 'rooms', 'receipts', 'config.json', 'cleanup-state.json']);
   for (const entry of await listEntries(home)) {
     if (!entry.isDirectory() || reserved.has(entry.name)) continue;
     const boxDir = path.join(home, entry.name);
@@ -70,6 +71,7 @@ export const pruneStorage = async ({
     }
   }
 
+  stats.receiptsRemoved = await createReceipts(home).prune(now);
   return stats;
 };
 

@@ -54,6 +54,16 @@ describe('send_message and check_inbox', () => {
     assert.match(await tools.checkInbox({ id: CLAUDE_ID }), /不需要回覆/);
   });
 
+  test('sends once for a repeated request_id and replays the first answer', async () => {
+    const before = queued.length;
+    const first = await tools.sendMessage({ ...claudeToCodex, text: '只送一次', request_id: 'msg-1' });
+    const second = await tools.sendMessage({ ...claudeToCodex, text: '只送一次', request_id: 'msg-1' });
+
+    assert.equal(queued.length, before + 1);
+    assert.equal(second, first);
+    await assert.rejects(tools.sendMessage({ ...claudeToCodex, text: '不同內容', request_id: 'msg-1' }), /request_id/);
+  });
+
   test('refuses an inbox id that is not a session id', async () => {
     await assert.rejects(tools.checkInbox({ id: '..\\..\\secrets' }), /找不到/);
   });

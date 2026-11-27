@@ -6,6 +6,7 @@ import { EXECUTION_MODES, TERMINAL_MODES, loadConfig, resolveAutoApprove, resolv
 import { isActive, launchManaged, managedWorkerExited } from './managed-task.js';
 import { verifyHint } from './messaging.js';
 import { createDefaultRegistry } from './providers/registry.js';
+import { createReceipts } from './receipts.js';
 import { createTaskStore } from './task-store.js';
 import { launchInTerminal } from './terminal.js';
 
@@ -47,6 +48,7 @@ export const createTaskTools = ({
   launcher = launchInTerminal,
   managedLauncher = launchManaged,
   defaultCwd = process.cwd(),
+  receipts = createReceipts(store.root),
 } = {}) => {
   const launchTask = async (task, { prompt, resumeSessionId } = {}) => {
     const provider = registry.get(task.provider);
@@ -97,7 +99,7 @@ export const createTaskTools = ({
     return store.update(task.id, { launcher: launched.launcher });
   };
 
-  const start = async ({
+  const startTask = async ({
     provider,
     cwd = defaultCwd,
     prompt,
@@ -108,7 +110,7 @@ export const createTaskTools = ({
     auto_approve,
     from_source,
     from_id,
-  }) => {
+  }, { taskId, commit }) => {
     if (Boolean(from_source) !== Boolean(from_id)) {
       throw new Error('from_source 與 from_id 必須一起提供');
     }
@@ -128,7 +130,9 @@ export const createTaskTools = ({
       autoApprove: resolveAutoApprove(config, auto_approve),
       from: from_id ? { source: from_source, id: from_id } : undefined,
       validProviders: registry.names,
+      id: taskId,
     });
+    await commit();
     const fullPrompt = buildTaskPrompt(task);
     try {
       const updated = await launchTask(task, { prompt: fullPrompt });
@@ -140,7 +144,7 @@ export const createTaskTools = ({
     }
   };
 
-  const resume = async ({ id, provider, prompt, model, effort, terminal_mode, execution_mode, auto_approve }) => store.withLaunchLock(id, async () => {
+  const resumeTask = async ({ id, provider, prompt, model, effort, terminal_mode, execution_mode, auto_approve }, commit) => store.withLaunchLock(id, async () => {
     const existing = currentTaskState(await store.read(id));
     if (existing.executionMode === 'managed' && isActive(existing)) throw new Error('背景任務正在執行，完成後才能續接。');
     const nextProvider = provider ?? existing.provider;
@@ -155,6 +159,7 @@ export const createTaskTools = ({
       effort: effort ?? (nextProvider === existing.provider ? existing.effort : undefined),
     });
     const resumeSessionId = existing.sessions?.[nextProvider];
+    await commit();
     const updated = await store.update(id, {
       provider: nextProvider,
       model: resolved.model ?? null,
@@ -185,6 +190,24 @@ export const createTaskTools = ({
   });
 
   const get = async ({ id }) => currentTaskState(await store.read(id));
+
+  // 重送時回傳任務目前的狀態，收據只存任務 id
+  const replayTask = { save: (task) => ({ taskId: task.id }), replay: ({ taskId }) => get({ id: taskId }) };
+
+  const start = ({ request_id, ...params }) => receipts.runOnce({
+    op: 'start_task',
+    scope: params.from_source && params.from_id ? `${params.from_source}:${params.from_id.toLowerCase()}` : 'anon',
+    requestId: request_id,
+    params,
+    reserved: { taskId: randomUUID() },
+  }, ({ commit, reserved }) => startTask(params, { taskId: reserved.taskId, commit }), replayTask);
+
+  const resume = ({ request_id, ...params }) => receipts.runOnce({
+    op: 'resume_task',
+    scope: `task:${String(params.id).toLowerCase()}`,
+    requestId: request_id,
+    params,
+  }, ({ commit }) => resumeTask(params, commit), replayTask);
 
   const list = async ({ cwd = defaultCwd, all = false } = {}) =>
     (await store.list())

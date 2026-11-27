@@ -162,7 +162,8 @@ export const createMessaging = ({
       expectsReply: expectsReply ?? answered.length === 0,
     });
     await moveAll(sender, answered, 'active', () => 'done');
-    await mailbox.prune(recipient, Date.now() - DONE_RETENTION_MS);
+    // 訊息已送出，之後的清理失敗不能讓呼叫端以為沒送到而重送
+    await mailbox.prune(recipient, Date.now() - DONE_RETENTION_MS).catch(logError);
     if (mailbox.root) await maybeAutoPrune(mailbox.root);
 
     const hasDirectDelivery = Boolean(deliverOf(recipient.source));
