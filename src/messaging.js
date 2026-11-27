@@ -100,19 +100,35 @@ export const createMessaging = ({
     return messages.filter((_, index) => results[index].status === 'fulfilled' && results[index].value);
   };
 
+  // 先記下投遞結果再搬檔：搬檔失敗只影響本機狀態，下次重送前直接補搬，不會再送一次
+  const settle = async ({ to, id }, delivery) => {
+    await mailbox.noteDelivery(to, id, delivery);
+    try {
+      await mailbox.move(to, id, 'pending', 'done');
+      if (delivery === 'uncertain') await mailbox.mark(to, id, 'done', { delivery }).catch(logError);
+      await mailbox.clearDelivery(to, id);
+    } catch (error) {
+      logError(error);
+    }
+  };
+
   // 只有明確失敗才留在 pending；結果不確定時寧可不重送，避免對方收到兩次
   const attempt = async (deliver, message) => {
+    const noted = await mailbox.deliveryOf(message.to, message.id);
+    if (noted) {
+      await settle(message, noted);
+      return true;
+    }
     try {
       await deliver(message.to.id, renderMessage(message));
-      await mailbox.move(message.to, message.id, 'pending', 'done');
-      return true;
     } catch (error) {
       logError(error);
       if (!error.uncertain) return false;
-      await mailbox.mark(message.to, message.id, 'pending', { delivery: 'uncertain' });
-      await mailbox.move(message.to, message.id, 'pending', 'done');
+      await settle(message, 'uncertain');
       return true;
     }
+    await settle(message, 'delivered');
+    return true;
   };
 
   /** 依寄出順序重送，遇到失敗就停，讓後面的訊息不會跑到前面 */
@@ -123,24 +139,42 @@ export const createMessaging = ({
     return true;
   };
 
-  const post = async (draft) => {
-    const deliver = deliverOf(draft.to.source);
-    if (!deliver) return mailbox.add(draft, 'new');
+  // 結果不確定時保留訊息並標記，讓狀態查詢如實回報；明確失敗才撤回；清理失敗不能蓋掉原本的錯誤
+  const abandonSend = async (message, settled, error) => {
+    const state = settled ? 'done' : 'new';
+    if (error.uncertain) {
+      await mailbox.mark(message.to, message.id, state, { delivery: 'uncertain' }).catch(logError);
+    } else if (!settled) {
+      await mailbox.move(message.to, message.id, 'new', 'done').catch(logError);
+    }
+  };
+
+  const postDirect = async (draft, deliver) => {
     const flushed = await deliverPending(draft.to, deliver);
     if (draft.auto) {
       const message = await mailbox.add(draft, 'pending');
       if (flushed) await attempt(deliver, message);
       return message;
     }
+    if (!flushed) {
+      throw new Error(`${nameOf(draft.to)} 的佇列目前無法接收，先前的自動回覆尚未送出；請稍後再寄。`);
+    }
     const settled = !wantsReply(draft);
     const message = await mailbox.add(draft, settled ? 'done' : 'new');
     try {
       await deliver(message.to.id, renderMessage(message));
     } catch (error) {
-      if (!settled) await mailbox.move(message.to, message.id, 'new', 'done');
+      await abandonSend(message, settled, error);
       throw error;
     }
     return message;
+  };
+
+  // 直接投遞的收件端跨程序排隊，避免兩個程序同時送出同一則待重送回覆或打亂順序
+  const post = (draft) => {
+    const deliver = deliverOf(draft.to.source);
+    if (!deliver) return mailbox.add(draft, 'new');
+    return mailbox.withLock(draft.to, 'deliver', () => postDirect(draft, deliver));
   };
 
   const send = async ({ from, to, text, expectsReply }) => {
@@ -195,7 +229,8 @@ export const createMessaging = ({
     await moveAll(self, wanted, 'new', () => 'active');
   };
 
-  const onStop = async ({ source, id, lastMessage }) => {
+  // 同一個 session 重疊的 Stop hook 依序處理，後到的看到已結案就不會再寄一封
+  const onStop = ({ source, id, lastMessage }) => mailbox.withLock({ source, id }, 'stop', async () => {
     const self = { source, id };
     const active = await mailbox.list(self, 'active');
     const senders = active
@@ -209,7 +244,7 @@ export const createMessaging = ({
     const answered = active.filter((message) => replied.some((to) => same(to, message.from)));
     await moveAll(self, answered, 'active', () => 'done');
     return replied;
-  };
+  });
 
   return { send, post, takeNew, onPromptSubmit, onStop };
 };

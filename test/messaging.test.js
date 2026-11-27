@@ -187,6 +187,90 @@ describe('automatic report survives delivery failures', () => {
     assert.equal(reply.delivery, 'uncertain');
   });
 
+  test('two processes flushing the same pending reply deliver it only once', async () => {
+    await askAgy();
+    failWith(new Error('codex queue 失敗'));
+    await messaging.onStop({ ...AGY, lastMessage: '設定沒問題。' });
+    const slowQueue = async (threadId, text) => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      queued = [...queued, { threadId, text }];
+    };
+    const first = createMessaging({ mailbox, findSession, deliverToCodex: slowQueue });
+    const second = createMessaging({ mailbox: createMailbox(root), findSession, deliverToCodex: slowQueue });
+    queued = [];
+
+    await Promise.all([
+      first.send({ from: CLAUDE, to: CODEX, text: '甲' }),
+      second.send({ from: AGY, to: CODEX, text: '乙' }),
+    ]);
+
+    assert.equal(queued.filter(({ text }) => /設定沒問題。/.test(text)).length, 1);
+    assert.equal(queued.length, 3);
+  });
+
+  test('does not deliver a reply again when only the local bookkeeping failed', async () => {
+    await askAgy();
+    let refuse = true;
+    const flaky = {
+      ...mailbox,
+      move: async (address, id, from, to) => {
+        if (refuse && from === 'pending') {
+          refuse = false;
+          throw Object.assign(new Error('rename refused'), { code: 'ENOTEMPTY' });
+        }
+        return mailbox.move(address, id, from, to);
+      },
+    };
+    setup({ mailbox: flaky });
+    await messaging.onStop({ ...AGY, lastMessage: '設定沒問題。' });
+    setup();
+
+    await messaging.send({ from: CLAUDE, to: CODEX, text: '下一則' });
+
+    assert.deepEqual(queued.map(({ text }) => /設定沒問題。/.test(text) ? 'reply' : 'next'), ['next']);
+    assert.equal((await mailbox.list(CODEX, 'pending')).length, 0);
+  });
+
+  test('overlapping stop hooks of one session send a single reply', async () => {
+    await askAgy();
+    const other = createMessaging({
+      mailbox: createMailbox(root),
+      findSession,
+      deliverToCodex: async (threadId, text) => { queued = [...queued, { threadId, text }]; },
+    });
+    queued = [];
+
+    await Promise.all([
+      messaging.onStop({ ...AGY, lastMessage: '設定沒問題。' }),
+      other.onStop({ ...AGY, lastMessage: '設定沒問題。' }),
+    ]);
+
+    assert.equal(queued.length, 1);
+  });
+
+  test('refuses a new message while an older reply to the same session is still stuck', async () => {
+    await askAgy();
+    failWith(new Error('codex queue 失敗'));
+    await messaging.onStop({ ...AGY, lastMessage: '設定沒問題。' });
+
+    await assert.rejects(messaging.send({ from: CLAUDE, to: CODEX, text: '插隊' }), /尚未送出/);
+    assert.equal((await mailbox.list(CODEX, 'new')).length, 0);
+  });
+
+  test('keeps the uncertain outcome when cleaning up after a timed-out send also fails', async () => {
+    const timedOut = Object.assign(new Error('codex queue 逾時'), { uncertain: true });
+    setup({
+      mailbox: { ...mailbox, move: async () => { throw new Error('rename refused'); } },
+      deliverToCodex: async () => { throw timedOut; },
+    });
+
+    const error = await messaging.send({ from: CLAUDE, to: CODEX, text: '請檢查' }).catch((caught) => caught);
+
+    assert.equal(error.uncertain, true);
+    const [sent] = await mailbox.list(CODEX, 'new');
+    assert.equal(sent.delivery, 'uncertain');
+  });
+
   test('leaves the request active when the reply cannot be stored', async () => {
     await askAgy();
     setup({ mailbox: { ...mailbox, add: async () => { throw new Error('磁碟已滿'); } } });

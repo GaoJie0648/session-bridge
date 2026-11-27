@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import { defaultHome } from './config.js';
+import { retryBusy, withFileLock } from './file-lock.js';
 import { SAFE_SESSION_ID, parseJson } from './util.js';
 
 // pending：對方佇列暫時收不到的自動回覆，下次寄信給同一 session 時先重送
@@ -75,8 +76,7 @@ export const createMailbox = (root = defaultMailboxRoot()) => {
   const move = async (address, messageId, from, to) => {
     await fs.mkdir(stateDir(address, to), { recursive: true });
     const name = fileName(messageId);
-    return fs
-      .rename(path.join(stateDir(address, from), name), path.join(stateDir(address, to), name))
+    return retryBusy(() => fs.rename(path.join(stateDir(address, from), name), path.join(stateDir(address, to), name)))
       .then(() => true, ifMissing(false));
   };
 
@@ -86,8 +86,18 @@ export const createMailbox = (root = defaultMailboxRoot()) => {
     const message = parseJson(await fs.readFile(file, 'utf8'));
     if (!message) throw new Error(`訊息檔已損毀：${messageId}`);
     await fs.writeFile(`${file}.tmp`, JSON.stringify({ ...message, ...patch }));
-    await fs.rename(`${file}.tmp`, file);
+    await retryBusy(() => fs.rename(`${file}.tmp`, file));
   };
+
+  // 投遞結果另存一個小檔（不經改名），本機搬檔失敗時下次能看出已經送過
+  const deliveryFile = (address, messageId) => path.join(stateDir(address, 'pending'), `${fileName(messageId)}.delivered`);
+  const noteDelivery = (address, messageId, delivery) => fs.writeFile(deliveryFile(address, messageId), delivery);
+  const deliveryOf = (address, messageId) => fs.readFile(deliveryFile(address, messageId), 'utf8').catch(ifMissing(null));
+  const clearDelivery = (address, messageId) => retryBusy(() => fs.unlink(deliveryFile(address, messageId)))
+    .catch(ifMissing(undefined));
+
+  /** 同一個信箱的同一類工作跨程序依序執行，kind 只用固定字串 */
+  const withLock = (address, kind, action) => withFileLock(path.join(boxDir(address), `${kind}.lock`), action);
 
   /** 刪除早於 before（毫秒時間戳）的已完成訊息 */
   const prune = async (address, before) => {
@@ -116,5 +126,9 @@ export const createMailbox = (root = defaultMailboxRoot()) => {
     return null;
   };
 
-  return { root, list, add, move, mark, prune, find, claimWaiter, waiterToken, newDir: (address) => stateDir(address, 'new') };
+  return {
+    root, list, add, move, mark, prune, find, claimWaiter, waiterToken, withLock,
+    noteDelivery, deliveryOf, clearDelivery,
+    newDir: (address) => stateDir(address, 'new'),
+  };
 };
