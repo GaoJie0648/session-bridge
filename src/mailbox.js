@@ -5,7 +5,8 @@ import path from 'node:path';
 import { defaultHome } from './config.js';
 import { SAFE_SESSION_ID, parseJson } from './util.js';
 
-export const STATES = ['new', 'active', 'done'];
+// pending：對方佇列暫時收不到的自動回覆，下次寄信給同一 session 時先重送
+export const STATES = ['new', 'pending', 'active', 'done'];
 const PROVIDER_NAME = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 export const MESSAGE_ID =/^\d+-[0-9a-f]{8}$/;
 
@@ -79,6 +80,15 @@ export const createMailbox = (root = defaultMailboxRoot()) => {
       .then(() => true, ifMissing(false));
   };
 
+  /** 以新內容取代同狀態下的訊息檔（寫暫存檔再改名，避免讀到一半的內容） */
+  const mark = async (address, messageId, state, patch) => {
+    const file = path.join(stateDir(address, state), fileName(messageId));
+    const message = parseJson(await fs.readFile(file, 'utf8'));
+    if (!message) throw new Error(`訊息檔已損毀：${messageId}`);
+    await fs.writeFile(`${file}.tmp`, JSON.stringify({ ...message, ...patch }));
+    await fs.rename(`${file}.tmp`, file);
+  };
+
   /** 刪除早於 before（毫秒時間戳）的已完成訊息 */
   const prune = async (address, before) => {
     const dir = stateDir(address, 'done');
@@ -106,5 +116,5 @@ export const createMailbox = (root = defaultMailboxRoot()) => {
     return null;
   };
 
-  return { root, list, add, move, prune, find, claimWaiter, waiterToken };
+  return { root, list, add, move, mark, prune, find, claimWaiter, waiterToken };
 };

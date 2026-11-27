@@ -7,6 +7,7 @@ const SNIPPET_RADIUS = 60;
 const HITS_PER_SESSION = 3;
 const MESSAGE_STATES = {
   new: '已送達信箱，對方尚未讀取。',
+  pending: '對方的佇列暫時無法接收，回覆已保留；下次有訊息寄給對方時會先重送。',
   active: '對方已讀取，處理中；回合結束（或背景工作全部完成）時，最後回覆會自動轉寄給你。',
   done: '已結案：對方已回覆，或這是不需回覆的通知。',
 };

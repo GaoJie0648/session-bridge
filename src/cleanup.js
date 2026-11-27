@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import { defaultHome, loadConfig } from './config.js';
+import { STATES } from './mailbox.js';
 import { atomicJson, readJsonOr } from './util.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -56,12 +57,8 @@ export const pruneStorage = async ({
         stats.messagesRemoved += 1;
       }
     }
-    const [newList, activeList, doneList] = await Promise.all([
-      listEntries(path.join(boxDir, 'new')),
-      listEntries(path.join(boxDir, 'active')),
-      listEntries(doneDir),
-    ]);
-    const hasMessages = newList.length + activeList.length + doneList.length > 0;
+    const counts = await Promise.all(STATES.map(async (state) => (await listEntries(path.join(boxDir, state))).length));
+    const hasMessages = counts.some((count) => count > 0);
     if (!hasMessages) {
       const waiterStat = await fs.stat(path.join(boxDir, 'waiter')).catch(() => null);
       const boxStat = await fs.stat(boxDir).catch(() => null);

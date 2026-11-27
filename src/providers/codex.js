@@ -161,7 +161,9 @@ export const createCodexQueue = (env = process.env, platform = process.platform)
     });
   } catch (error) {
     const detail = String(error.stderr ?? '').trim().slice(0, 200);
-    throw new Error(`codex queue 失敗（${error.code ?? '未知錯誤'}）${detail ? `：${detail}` : ''}`);
+    // 逾時被終止時 codex 可能已收下訊息，標記為結果不確定以免重送
+    const uncertain = Boolean(error.killed || error.signal);
+    throw Object.assign(new Error(`codex queue 失敗（${error.code ?? '未知錯誤'}）${detail ? `：${detail}` : ''}`), { uncertain });
   }
 };
 

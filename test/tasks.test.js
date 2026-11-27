@@ -338,6 +338,18 @@ describe('usage summary and storage cleanup', () => {
     assert.equal(stats.mailboxesRemoved, 1);
   });
 
+  test('keeps a stale mailbox that still holds a reply waiting to be redelivered', async () => {
+    const mailbox = createMailbox(home);
+    const addr = { source: 'codex', id: CODEX_ID };
+    await mailbox.add({ from: { source: 'claude', id: CLAUDE_ID }, to: addr, text: '回覆', auto: true }, 'pending');
+    const oldTime = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000);
+    await fs.utimes(path.join(home, `codex-${CODEX_ID}`), oldTime, oldTime);
+
+    const stats = await pruneStorage({ home, tasksDays: 14, doneMessagesDays: 7 });
+
+    assert.equal(stats.mailboxesRemoved, 0);
+  });
+
   test('cli init registers both MCP server and hooks for agy into isolated config dir', async () => {
     const geminiConfigDir = path.join(workdir, 'gemini-config');
     const output = await runCli(['init', '--providers', 'agy', '--json'], {

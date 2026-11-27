@@ -100,11 +100,40 @@ export const createMessaging = ({
     return messages.filter((_, index) => results[index].status === 'fulfilled' && results[index].value);
   };
 
+  // 只有明確失敗才留在 pending；結果不確定時寧可不重送，避免對方收到兩次
+  const attempt = async (deliver, message) => {
+    try {
+      await deliver(message.to.id, renderMessage(message));
+      await mailbox.move(message.to, message.id, 'pending', 'done');
+      return true;
+    } catch (error) {
+      logError(error);
+      if (!error.uncertain) return false;
+      await mailbox.mark(message.to, message.id, 'pending', { delivery: 'uncertain' });
+      await mailbox.move(message.to, message.id, 'pending', 'done');
+      return true;
+    }
+  };
+
+  /** 依寄出順序重送，遇到失敗就停，讓後面的訊息不會跑到前面 */
+  const deliverPending = async (to, deliver) => {
+    for (const message of await mailbox.list(to, 'pending')) {
+      if (!(await attempt(deliver, message))) return false;
+    }
+    return true;
+  };
+
   const post = async (draft) => {
     const deliver = deliverOf(draft.to.source);
-    const settled = !wantsReply(draft) && Boolean(deliver);
+    if (!deliver) return mailbox.add(draft, 'new');
+    const flushed = await deliverPending(draft.to, deliver);
+    if (draft.auto) {
+      const message = await mailbox.add(draft, 'pending');
+      if (flushed) await attempt(deliver, message);
+      return message;
+    }
+    const settled = !wantsReply(draft);
     const message = await mailbox.add(draft, settled ? 'done' : 'new');
-    if (!deliver) return message;
     try {
       await deliver(message.to.id, renderMessage(message));
     } catch (error) {
@@ -167,14 +196,18 @@ export const createMessaging = ({
 
   const onStop = async ({ source, id, lastMessage }) => {
     const self = { source, id };
-    const closed = await moveAll(self, await mailbox.list(self, 'active'), 'active', () => 'done');
-    const senders = closed
+    const active = await mailbox.list(self, 'active');
+    const senders = active
       .map((message) => message.from)
       .filter((from, index, all) => all.findIndex((other) => same(other, from)) === index);
     const text = truncate(lastMessage || NO_TEXT_REPLY, TEXT_MAX);
     const results = await Promise.allSettled(senders.map((to) => post({ from: self, to, text, auto: true })));
     results.filter((result) => result.status === 'rejected').forEach((result) => logError(result.reason));
-    return senders.filter((_, index) => results[index].status === 'fulfilled');
+    const replied = senders.filter((_, index) => results[index].status === 'fulfilled');
+    // 回覆存不下來時原訊息維持處理中，下一回合結束時再回報
+    const answered = active.filter((message) => replied.some((to) => same(to, message.from)));
+    await moveAll(self, answered, 'active', () => 'done');
+    return replied;
   };
 
   return { send, post, takeNew, onPromptSubmit, onStop };

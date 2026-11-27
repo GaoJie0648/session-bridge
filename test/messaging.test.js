@@ -140,3 +140,60 @@ describe('automatic completion report and waiter', () => {
     assert.equal((await mailbox.list(CLAUDE, 'new')).length, 1);
   });
 });
+
+describe('automatic report survives delivery failures', () => {
+  const failWith = (error) => setup({ deliverToCodex: async () => { throw error; } });
+
+  const askAgy = async () => {
+    await messaging.send({ from: CODEX, to: AGY, text: '請檢查設定' });
+    await messaging.takeNew(AGY);
+  };
+
+  test('keeps the reply pending and closes the request when the queue fails', async () => {
+    await askAgy();
+    failWith(new Error('codex queue 失敗'));
+
+    const forwarded = await messaging.onStop({ ...AGY, lastMessage: '設定沒問題。' });
+
+    assert.deepEqual(forwarded.map((to) => to.source), ['codex']);
+    assert.equal((await mailbox.list(AGY, 'active')).length, 0);
+    const [pending] = await mailbox.list(CODEX, 'pending');
+    assert.match(pending.text, /設定沒問題。/);
+  });
+
+  test('redelivers pending replies before the next message to the same session', async () => {
+    await askAgy();
+    failWith(new Error('codex queue 失敗'));
+    await messaging.onStop({ ...AGY, lastMessage: '設定沒問題。' });
+    setup();
+
+    await messaging.send({ from: CLAUDE, to: CODEX, text: '下一則' });
+
+    assert.deepEqual(queued.map(({ text }) => /設定沒問題。/.test(text) ? 'reply' : 'next'), ['reply', 'next']);
+    assert.equal((await mailbox.list(CODEX, 'pending')).length, 0);
+  });
+
+  test('does not resend a reply whose delivery outcome is uncertain', async () => {
+    await askAgy();
+    failWith(Object.assign(new Error('codex queue 逾時'), { uncertain: true }));
+    await messaging.onStop({ ...AGY, lastMessage: '設定沒問題。' });
+    setup();
+
+    await messaging.send({ from: CLAUDE, to: CODEX, text: '下一則' });
+
+    assert.equal(queued.length, 1);
+    assert.equal((await mailbox.list(CODEX, 'pending')).length, 0);
+    const [reply] = await mailbox.list(CODEX, 'done');
+    assert.equal(reply.delivery, 'uncertain');
+  });
+
+  test('leaves the request active when the reply cannot be stored', async () => {
+    await askAgy();
+    setup({ mailbox: { ...mailbox, add: async () => { throw new Error('磁碟已滿'); } } });
+
+    const forwarded = await messaging.onStop({ ...AGY, lastMessage: '設定沒問題。' });
+
+    assert.deepEqual(forwarded, []);
+    assert.equal((await mailbox.list(AGY, 'active')).length, 1);
+  });
+});
