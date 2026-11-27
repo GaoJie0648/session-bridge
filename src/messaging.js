@@ -262,13 +262,23 @@ export const createMessaging = ({
   };
 
   // 回覆 id 先寫進原請求：hook 在結案前被終止時，下一次 Stop 沿用同一封回覆，不會另寄一封
+  // 只結案回覆已存在的請求；之後才進來的請求另外回覆。回傳這次可以結案的請求，失敗時不丟出
   const answer = async (self, { to, requests }, text) => {
-    const earlier = requests.find((message) => message.replyId)?.replyId;
-    if (earlier && (await mailbox.find(to, earlier))) return;
-    const replyId = earlier ?? newMessageId();
-    const unlinked = requests.filter((message) => message.replyId !== replyId);
-    await Promise.all(unlinked.map((message) => mailbox.mark(self, message.id, 'active', { replyId })));
-    await post({ id: replyId, from: self, to, text, auto: true });
+    const linked = await Promise.all(requests.map(async (message) =>
+      Boolean(message.replyId) && Boolean(await mailbox.find(to, message.replyId).catch(() => null))));
+    const answered = requests.filter((_, index) => linked[index]);
+    const open = requests.filter((_, index) => !linked[index]);
+    if (open.length === 0) return answered;
+    const replyId = open.find((message) => message.replyId)?.replyId ?? newMessageId();
+    try {
+      const unlinked = open.filter((message) => message.replyId !== replyId);
+      await Promise.all(unlinked.map((message) => mailbox.mark(self, message.id, 'active', { replyId })));
+      await post({ id: replyId, from: self, to, text, auto: true });
+      return requests;
+    } catch (error) {
+      logError(error);
+      return answered;
+    }
   };
 
   // 同一個 session 重疊的 Stop hook 依序處理，後到的看到已結案就不會再寄一封
@@ -280,12 +290,10 @@ export const createMessaging = ({
       .filter((from, index, all) => all.findIndex((other) => same(other, from)) === index)
       .map((to) => ({ to, requests: active.filter((message) => same(message.from, to)) }));
     const text = truncate(lastMessage || NO_TEXT_REPLY, TEXT_MAX);
-    const results = await Promise.allSettled(groups.map((group) => answer(self, group, text)));
-    results.filter((result) => result.status === 'rejected').forEach((result) => logError(result.reason));
-    // 回覆存不下來時原訊息維持處理中，下一回合結束時再回報
-    const done = groups.filter((_, index) => results[index].status === 'fulfilled');
-    await moveAll(self, done.flatMap((group) => group.requests), 'active', () => 'done');
-    return done.map((group) => group.to);
+    // 回覆存不下來的請求維持處理中，下一回合結束時再回報
+    const closable = await Promise.all(groups.map((group) => answer(self, group, text)));
+    await moveAll(self, closable.flat(), 'active', () => 'done');
+    return groups.filter((_, index) => closable[index].length > 0).map((group) => group.to);
   }, { timeoutMs: STOP_LOCK_WAIT_MS });
 
   return { send, post, takeNew, onPromptSubmit, onStop };

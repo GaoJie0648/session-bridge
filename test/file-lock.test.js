@@ -60,6 +60,24 @@ describe('system lock (named pipe / abstract socket)', { skip: !systemSupported 
     await assert.rejects(withFileLock(file, async () => { throw new Error('boom'); }), /boom/);
     assert.equal(await withFileLock(file, async () => 'again', { timeoutMs: 200 }), 'again');
   });
+
+  test('treats a path reached through a junction or symlink as the same lock', async () => {
+    const real = path.join(dir, 'real');
+    const alias = path.join(dir, 'alias');
+    fs.mkdirSync(real);
+    fs.symlinkSync(real, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    let release;
+    let held;
+    const holding = new Promise((resolve) => { held = resolve; });
+    const holder = withFileLock(path.join(real, 'box', 'deliver.lock'), () => new Promise((resolve) => { release = resolve; held(); }));
+    await holding;
+    try {
+      await assert.rejects(withFileLock(path.join(alias, 'box', 'deliver.lock'), async () => 'never', { pollMs: 5, timeoutMs: 50 }), /忙碌/);
+    } finally {
+      release();
+      await holder;
+    }
+  });
 });
 
 describe('file lock fallback', () => {

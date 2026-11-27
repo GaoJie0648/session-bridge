@@ -30,8 +30,19 @@ export const retryBusy = async (action, { delays = DEFAULT_DELAYS } = {}) => {
 };
 
 // Windows 的 named pipe 與 Linux 的 abstract socket 由系統持有：程序結束（含被強制終止）就自動釋放，不必判斷過期
-const systemLockName = (file, platform) => {
-  const digest = createHash('sha256').update(path.resolve(file).toLowerCase()).digest('hex').slice(0, 40);
+// 以實體路徑產生鎖名：透過 junction 或符號連結指到同一個目錄時要拿到同一把鎖。鎖檔本身多半還不存在，往上找到存在的目錄再接回剩下的部分
+const canonicalPath = async (file) => {
+  const resolved = path.resolve(file);
+  const real = await fs.realpath(resolved).catch(() => null);
+  if (real) return real;
+  const parent = path.dirname(resolved);
+  return parent === resolved ? resolved : path.join(await canonicalPath(parent), path.basename(resolved));
+};
+
+const systemLockName = async (file, platform) => {
+  const real = await canonicalPath(file);
+  const key = platform === 'win32' ? real.toLowerCase() : real;
+  const digest = createHash('sha256').update(key).digest('hex').slice(0, 40);
   return platform === 'win32' ? `\\\\.\\pipe\\session-bridge-lock-${digest}` : `\0session-bridge-lock-${digest}`;
 };
 
@@ -45,7 +56,7 @@ const tryListen = (name) => new Promise((resolve, reject) => {
 });
 
 const acquireSystem = async (file, { timeoutMs, pollMs, platform }) => {
-  const name = systemLockName(file, platform);
+  const name = await systemLockName(file, platform);
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     const server = await tryListen(name);
