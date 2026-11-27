@@ -33,7 +33,11 @@ export const retryBusy = async (action, { delays = DEFAULT_DELAYS } = {}) => {
 // 以實體路徑產生鎖名：透過 junction 或符號連結指到同一個目錄時要拿到同一把鎖。鎖檔本身多半還不存在，往上找到存在的目錄再接回剩下的部分
 const canonicalPath = async (file) => {
   const resolved = path.resolve(file);
-  const real = await fs.realpath(resolved).catch(() => null);
+  // 只有路徑不存在才往上找；其他錯誤（如解析 junction 時被拒）中止取鎖，不能用別名產生第二把鎖
+  const real = await fs.realpath(resolved).catch((error) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
   if (real) return real;
   const parent = path.dirname(resolved);
   return parent === resolved ? resolved : path.join(await canonicalPath(parent), path.basename(resolved));

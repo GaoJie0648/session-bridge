@@ -106,7 +106,8 @@ describe('automatic completion report and waiter', () => {
   });
 
   test('waiter wakes on new message and yields to newer waiter', async () => {
-    const noSleep = async () => {};
+    // 只驗證輪詢與交棒；監看事件會讓寄信在背景進行而使次數提早用完，另有專門測試
+    const watch = () => ({ on: () => {}, close: () => {} });
     let polls = 0;
     const sleep = async () => {
       polls += 1;
@@ -118,6 +119,7 @@ describe('automatic completion report and waiter', () => {
       mailbox,
       address: CLAUDE,
       sleep,
+      watch,
       isAbandoned: () => false,
       maxPolls: 5,
     });
@@ -133,6 +135,7 @@ describe('automatic completion report and waiter', () => {
         await mailbox.claimWaiter(CLAUDE);
         await messaging.send({ from: CODEX, to: CLAUDE, text: '給新的 waiter' });
       },
+      watch,
       isAbandoned: () => false,
       maxPolls: 5,
     });
@@ -356,6 +359,25 @@ describe('automatic report survives delivery failures', () => {
 
     assert.equal(queued.filter(({ text }) => /第二次回覆/.test(text)).length, 1);
     assert.equal((await mailbox.list(AGY, 'active')).length, 0);
+  });
+
+  test('keeps the request active when the earlier reply cannot be checked', async () => {
+    await askAgy();
+    let refuse = true;
+    setup({ mailbox: { ...mailbox, move: async (address, id, from, to) => {
+      if (refuse && from === 'active') {
+        refuse = false;
+        throw new Error('hook 在結案前被終止');
+      }
+      return mailbox.move(address, id, from, to);
+    } } });
+    await messaging.onStop({ ...AGY, lastMessage: '第一次回覆' });
+    setup({ mailbox: { ...mailbox, find: async () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); } } });
+
+    await messaging.onStop({ ...AGY, lastMessage: '第二次回覆' });
+
+    assert.equal(queued.length, 0);
+    assert.equal((await mailbox.list(AGY, 'active')).length, 1);
   });
 
   test('treats an unreadable delivery note as uncertain', async () => {

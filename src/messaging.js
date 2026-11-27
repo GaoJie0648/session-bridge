@@ -262,13 +262,24 @@ export const createMessaging = ({
   };
 
   // 回覆 id 先寫進原請求：hook 在結案前被終止時，下一次 Stop 沿用同一封回覆，不會另寄一封
+  // 原請求連到的回覆是否已存在；讀不到（權限等錯誤）時回傳 null，代表無法確認
+  const replyState = async (to, message) => {
+    if (!message.replyId) return 'open';
+    try {
+      return (await mailbox.find(to, message.replyId)) ? 'linked' : 'open';
+    } catch (error) {
+      logError(error);
+      return null;
+    }
+  };
+
   // 只結案回覆已存在的請求；之後才進來的請求另外回覆。回傳這次可以結案的請求，失敗時不丟出
   const answer = async (self, { to, requests }, text) => {
-    const linked = await Promise.all(requests.map(async (message) =>
-      Boolean(message.replyId) && Boolean(await mailbox.find(to, message.replyId).catch(() => null))));
-    const answered = requests.filter((_, index) => linked[index]);
-    const open = requests.filter((_, index) => !linked[index]);
-    if (open.length === 0) return answered;
+    const states = await Promise.all(requests.map((message) => replyState(to, message)));
+    const answered = requests.filter((_, index) => states[index] === 'linked');
+    const open = requests.filter((_, index) => states[index] === 'open');
+    // 有回覆狀態無法確認時先不發布，以免用同一個 id 再送一次；這些請求維持處理中
+    if (open.length === 0 || states.includes(null)) return answered;
     const replyId = open.find((message) => message.replyId)?.replyId ?? newMessageId();
     try {
       const unlinked = open.filter((message) => message.replyId !== replyId);
