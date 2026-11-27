@@ -90,3 +90,13 @@ test('fallback poll uses only the time remaining until the deadline', async (t) 
   assert.deepEqual(waits, [20_000, 20_000, 5_000]);
   assert.deepEqual(messages, []);
 });
+
+test('agy direct lookup excludes linked session directories just like listing', async (t) => {
+  const fixture = createFixture();
+  t.after(fixture.cleanup);
+  const linkedId = '10101010-0000-0000-0000-000000000000';
+  await fs.symlink(path.join(fixture.agyRoot, AGY_ID), path.join(fixture.agyRoot, linkedId), 'junction');
+  const provider = createDefaultRegistry({ ...fixture, home: fixture.bridgeHome }).get('agy');
+  assert.ok(!(await provider.listSessions()).some(({ id }) => id === linkedId));
+  assert.equal(await provider.findSession(linkedId), null);
+});
