@@ -1,5 +1,5 @@
 import { createMessaging } from './messaging.js';
-import { createDefaultRegistry } from './providers/registry.js';
+import { createDefaultRegistry, lookupSession } from './providers/registry.js';
 import { createReceipts } from './receipts.js';
 import { isWithin, oneLine, orElse, truncate } from './util.js';
 
@@ -86,8 +86,7 @@ export const createTools = ({
     if (!providers.isValidSessionId(source, id)) {
       throw new Error(`找不到 ${source} session：${id}（請先用 list_sessions 取得 id）`);
     }
-    const sessions = await providers.get(source).listSessions();
-    const session = sessions.find((candidate) => candidate.id.toLowerCase() === id.toLowerCase());
+    const session = await lookupSession(providers.get(source), id);
     if (!session) throw new Error(`找不到 ${source} session：${id}（請先用 list_sessions 取得 id）`);
     return session;
   };

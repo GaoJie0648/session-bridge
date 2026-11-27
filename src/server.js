@@ -19,7 +19,7 @@ const taskStore = createTaskStore(home);
 
 const tools = createTools({ registry, mailbox, defaultCwd: process.cwd() });
 const tasks = createTaskTools({ store: taskStore, registry, defaultCwd: process.cwd() });
-const usage = createUsageTools({ registry, taskStore });
+const usage = createUsageTools({ registry, taskStore, home });
 
 const providerNames = registry.names;
 const source = z.enum(providerNames).describe(`session 來自哪個工具（${providerNames.join(' / ')}）`);

@@ -3,6 +3,10 @@ import { createAgyProvider } from './agy.js';
 import { createClaudeProvider } from './claude.js';
 import { createCodexProvider } from './codex.js';
 
+export const lookupSession = async (provider, id) =>
+  (await provider.findSession?.(id)) ??
+  (await provider.listSessions()).find((session) => session.id.toLowerCase() === id.toLowerCase());
+
 /**
  * 建立可擴充的 Provider 註冊表
  * @param {Array<object>} providers

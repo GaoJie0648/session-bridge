@@ -116,5 +116,5 @@ export const createMailbox = (root = defaultMailboxRoot()) => {
     return null;
   };
 
-  return { root, list, add, move, mark, prune, find, claimWaiter, waiterToken };
+  return { root, list, add, move, mark, prune, find, claimWaiter, waiterToken, newDir: (address) => stateDir(address, 'new') };
 };

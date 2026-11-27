@@ -92,7 +92,7 @@ export const runCli = async (argv = process.argv.slice(2), { home = defaultHome(
   const registry = createDefaultRegistry({ home, env });
   const taskStore = createTaskStore(home);
   const taskTools = createTaskTools({ store: taskStore, registry });
-  const usageTools = createUsageTools({ registry, taskStore });
+  const usageTools = createUsageTools({ registry, taskStore, home });
   const hookScriptPath = fileURLToPath(new URL('./hook.js', import.meta.url));
   const serverScriptPath = fileURLToPath(new URL('./server.js', import.meta.url));
 

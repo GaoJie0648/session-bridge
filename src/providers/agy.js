@@ -173,6 +173,12 @@ const describeSession = async (id, file, home) => {
   };
 };
 
+const lookup = async (root, id, home) => {
+  if (!UUID_PATTERN.test(id)) return null;
+  const file = path.join(root, id, '.system_generated', 'logs', 'transcript.jsonl');
+  return fs.existsSync(file) ? describeSession(id, file, home) : null;
+};
+
 export const listAgySessions = async (root = defaultAgyRoot(), home = defaultHome()) => {
   if (!fs.existsSync(root)) return [];
   const dirents = await fsp.readdir(root, { withFileTypes: true });
@@ -212,6 +218,7 @@ export const createAgyProvider = ({
   idPattern: UUID_PATTERN,
   supportsInboxWaiter: false,
   supportsSyncInboxCheck: true,
+  findSession: (id) => orElse(lookup, null)(root ?? defaultAgyRoot(env), id.toLowerCase(), home),
   listSessions: () => listAgySessions(root ?? defaultAgyRoot(env), home),
   readEntries: readAgyEntries,
   readUsage: readAgyUsage,

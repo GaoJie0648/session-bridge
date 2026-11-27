@@ -46,7 +46,7 @@ export const pruneStorage = async ({
 
   // 2. 清理過期 done 訊息與只剩過期 waiter 的空信箱目錄
   // 保護舊版房間資料，避免將其當作空信箱刪除。
-  const reserved = new Set(['tasks', 'meta', 'rooms', 'receipts', 'config.json', 'cleanup-state.json']);
+  const reserved = new Set(['tasks', 'meta', 'rooms', 'receipts', 'cache', 'config.json', 'cleanup-state.json']);
   for (const entry of await listEntries(home)) {
     if (!entry.isDirectory() || reserved.has(entry.name)) continue;
     const boxDir = path.join(home, entry.name);

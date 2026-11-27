@@ -1,21 +1,46 @@
-/**
- * 等到信箱有新訊息才回傳；被較新的 waiter 取代、啟動它的 session 已結束、或輪詢次數用完時回傳空陣列
- * @param {{
- *   messaging: { takeNew: (address: object) => Promise<string[]> },
- *   mailbox: ReturnType<typeof import('./mailbox.js').createMailbox>,
- *   address: { source: string, id: string },
- *   isAbandoned: () => boolean,
- *   sleep: () => Promise<void>,
- *   maxPolls: number,
- * }} options
- */
-export const waitForMessages = async ({ messaging, mailbox, address, isAbandoned, sleep, maxPolls }) => {
+import { watch as watchDirectory } from 'node:fs';
+import { mkdir } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
+
+const pause = (ms, signal) => delay(ms, undefined, { signal });
+
+export const waitForMessages = async ({
+  messaging, mailbox, address, isAbandoned, sleep = pause, watch = watchDirectory,
+  pollMs = 20_000, maxWaitMs = 6 * 60 * 60 * 1000, maxPolls = Infinity, now = Date.now,
+}) => {
+  const deadline = now() + maxWaitMs;
   const token = await mailbox.claimWaiter(address);
-  for (let poll = 0; poll < maxPolls; poll += 1) {
-    if (isAbandoned() || (await mailbox.waiterToken(address)) !== token) return [];
-    const messages = await messaging.takeNew(address);
-    if (messages.length > 0) return messages;
-    await sleep();
+  const dir = mailbox.newDir(address);
+  await mkdir(dir, { recursive: true });
+  let wake;
+  let watcher;
+  try {
+    try {
+      watcher = watch(dir, () => wake?.());
+      watcher.on('error', () => wake?.());
+    } catch {
+      // 網路磁碟可能不支援監看，仍可由保底輪詢接收訊息。
+    }
+    for (let poll = 0; poll < maxPolls && now() < deadline; poll += 1) {
+      let changed = false;
+      const event = new Promise((resolve) => {
+        wake = () => { changed = true; resolve(); };
+      });
+      if (isAbandoned() || (await mailbox.waiterToken(address)) !== token) return [];
+      const messages = await messaging.takeNew(address);
+      if (messages.length) return messages;
+      const remaining = deadline - now();
+      if (remaining <= 0) break;
+      if (changed) continue;
+      const timer = new AbortController();
+      try {
+        await Promise.race([event, sleep(Math.min(pollMs, remaining), timer.signal)]);
+      } finally {
+        timer.abort();
+      }
+    }
+    return [];
+  } finally {
+    watcher?.close();
   }
-  return [];
 };
