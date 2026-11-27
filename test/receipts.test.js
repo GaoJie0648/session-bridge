@@ -84,8 +84,13 @@ describe('request_id receipts', () => {
 
   test('reports a request that is still running instead of starting it twice', async () => {
     let release;
-    const slow = receipts.runOnce(request(), () => new Promise((resolve) => { release = resolve; }));
-    await new Promise((resolve) => setImmediate(resolve));
+    let markStarted;
+    const started = new Promise((resolve) => { markStarted = resolve; });
+    const slow = receipts.runOnce(request(), () => new Promise((resolve) => {
+      release = resolve;
+      markStarted();
+    }));
+    await started;
     await assert.rejects(receipts.runOnce(request(), counted()), /仍在處理中/);
     release('done');
     assert.equal(await slow, 'done');
