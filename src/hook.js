@@ -10,7 +10,7 @@ import { createTaskStore } from './task-store.js';
 import { orElse, parseJson, truncate } from './util.js';
 import { waitForMessages } from './waiter.js';
 
-const POLL_MS = 2000;
+const POLL_MS = 20_000;
 const MAX_WAIT_MS = 6 * 60 * 60 * 1000;
 
 const readStdin = async () => {
@@ -134,8 +134,10 @@ export const runHook = async ({
   taskStore = createTaskStore(home),
   messaging = createMessaging({ mailbox, registry }),
   isAbandoned = parentGone,
-  sleep = () => new Promise((resolve) => setTimeout(resolve, POLL_MS)),
-  maxPolls = MAX_WAIT_MS / POLL_MS,
+  sleep,
+  pollMs = POLL_MS,
+  maxWaitMs = MAX_WAIT_MS,
+  maxPolls,
 }) => {
   if (!registry.has(source)) return { stdout: '', stderr: '', exitCode: 0 };
   const provider = registry.get(source);
@@ -173,7 +175,7 @@ export const runHook = async ({
   if (parsed.event === 'Stop') {
     return handleStop({
       provider, parsed, self, mailbox, messaging, ...taskContext,
-      waitOptions: { isAbandoned, sleep, maxPolls },
+      waitOptions: { isAbandoned, sleep, pollMs, maxWaitMs, maxPolls },
     });
   }
 
