@@ -8,6 +8,7 @@ const SNIPPET_RADIUS = 60;
 const HITS_PER_SESSION = 3;
 const MESSAGE_STATES = {
   new: '已送達信箱，對方尚未讀取。',
+  uncertain: '投遞逾時，無法確認對方是否已收到；為避免重複，已停止自動重送。',
   pending: '對方的佇列暫時無法接收，回覆已保留；下次有訊息寄給對方時會先重送。',
   active: '對方已讀取，處理中；回合結束（或背景工作全部完成）時，最後回覆會自動轉寄給你。',
   done: '已結案：對方已回覆，或這是不需回覆的通知。',
@@ -164,7 +165,7 @@ export const createTools = ({
     const session = await findSession(to_source, to_id);
     const found = await mailbox.find({ source: to_source, id: session.id }, message_id);
     if (!found) throw new Error(`找不到訊息 ${message_id}（可能寄錯收件 session，或已結案超過保留期限而被清除）`);
-    const meaning = MESSAGE_STATES[found.state];
+    const meaning = found.message.delivery === 'uncertain' ? MESSAGE_STATES.uncertain : MESSAGE_STATES[found.state];
     return `訊息 ${message_id}（寄出於 ${localTime(found.message.sentAt)}）：${meaning}`;
   };
 

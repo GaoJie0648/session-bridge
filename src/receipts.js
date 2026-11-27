@@ -3,7 +3,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import { defaultHome } from './config.js';
-import { atomicJson, label, logError, readJsonOr } from './util.js';
+import { retryBusy } from './file-lock.js';
+import { atomicJson, logError, readJsonOr } from './util.js';
 
 export const REQUEST_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
@@ -53,35 +54,49 @@ const answerExisting = (existing, record, replay) => {
   throw new Error(`${name}的前一次請求結果不確定${idsOf(existing.reserved)}，為避免重複執行不會重跑；請先確認對方是否已收到或任務是否已建立。`);
 };
 
+// 先寫完整暫存檔再以 link 占位：目標已存在時 link 會失敗，其他程序讀到的一定是完整內容
+const claim = async (file, record) => {
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  await fs.writeFile(temporary, JSON.stringify(record), { mode: 0o600 });
+  try {
+    await fs.link(temporary, file);
+    return true;
+  } catch (error) {
+    if (error.code === 'EEXIST') return false;
+    if (!LINK_UNSUPPORTED.has(error.code)) throw error;
+    return fs.writeFile(file, JSON.stringify(record), { flag: 'wx', mode: 0o600 })
+      .then(() => true, (fallback) => (fallback.code === 'EEXIST' ? false : Promise.reject(fallback)));
+  } finally {
+    await retryBusy(() => fs.unlink(temporary)).catch(logError);
+  }
+};
+
+const rewrite = (file, record) => retryBusy(() => atomicJson(file, record));
+
+// 已可能產生副作用（commit 之後或結果不確定）時保留收據，否則刪掉讓同一個 id 可以重試。
+// 錯誤訊息可能含對方 CLI 回顯的內容，收據只記狀態不記文字
+const settleFailure = (file, record, error, committed) => (committed || error.uncertain
+  ? rewrite(file, { ...record, state: 'uncertain' })
+  : retryBusy(() => fs.unlink(file))).catch(logError);
+
+const pruneDir = async (dir, now) => {
+  const names = await fs.readdir(dir).catch((error) => (error.code === 'ENOENT' ? [] : Promise.reject(error)));
+  const stale = await Promise.all(names.map(async (name) => {
+    const stat = await fs.stat(path.join(dir, name)).catch(() => null);
+    return stat && now - stat.mtimeMs > RETENTION_MS ? name : null;
+  }));
+  const removed = await Promise.all(stale.filter(Boolean)
+    .map((name) => fs.unlink(path.join(dir, name)).then(() => 1, () => 0)));
+  return removed.reduce((sum, count) => sum + count, 0);
+};
+
 /**
  * 以呼叫端提供的 request_id 讓送訊與派工只執行一次
  * @param {string} home
  */
 export const createReceipts = (home = defaultHome()) => {
   const dir = path.join(home, 'receipts');
-
-  // 先寫完整暫存檔再以 link 占位：目標已存在時 link 會失敗，其他程序讀到的一定是完整內容
-  const claim = async (file, record) => {
-    await fs.mkdir(dir, { recursive: true });
-    const temporary = `${file}.${randomUUID()}.tmp`;
-    await fs.writeFile(temporary, JSON.stringify(record), { mode: 0o600 });
-    try {
-      await fs.link(temporary, file);
-      return true;
-    } catch (error) {
-      if (error.code === 'EEXIST') return false;
-      if (!LINK_UNSUPPORTED.has(error.code)) throw error;
-      return fs.writeFile(file, JSON.stringify(record), { flag: 'wx', mode: 0o600 })
-        .then(() => true, (fallback) => (fallback.code === 'EEXIST' ? false : Promise.reject(fallback)));
-    } finally {
-      await fs.unlink(temporary).catch(() => {});
-    }
-  };
-
-  // 已經可能產生副作用（commit 之後或結果不確定）時保留收據，否則刪掉讓同一個 id 可以重試
-  const settleFailure = (file, record, error, committed) => (committed || error.uncertain
-    ? atomicJson(file, { ...record, state: 'uncertain', error: label(error.message, 500) })
-    : fs.unlink(file)).catch(logError);
 
   const runOnce = async ({ op, scope, requestId, params, reserved = {} }, run, { save = (r) => r, replay = async (r) => r } = {}) => {
     if (requestId == null) return run({ commit: async () => {}, reserved });
@@ -100,7 +115,7 @@ export const createReceipts = (home = defaultHome()) => {
     let committed = false;
     try {
       const result = await run({ commit: async () => { committed = true; }, reserved });
-      await atomicJson(file, { ...record, state: 'completed', result: save(result) }).catch(logError);
+      await rewrite(file, { ...record, state: 'completed', result: save(result) }).catch(logError);
       return result;
     } catch (error) {
       await settleFailure(file, record, error, committed);
@@ -109,16 +124,7 @@ export const createReceipts = (home = defaultHome()) => {
   };
 
   /** 刪除超過保留期限的收據，回傳刪除數量 */
-  const prune = async (now = Date.now()) => {
-    const names = await fs.readdir(dir).catch((error) => (error.code === 'ENOENT' ? [] : Promise.reject(error)));
-    const stale = await Promise.all(names.map(async (name) => {
-      const stat = await fs.stat(path.join(dir, name)).catch(() => null);
-      return stat && now - stat.mtimeMs > RETENTION_MS ? name : null;
-    }));
-    const removed = await Promise.all(stale.filter(Boolean)
-      .map((name) => fs.unlink(path.join(dir, name)).then(() => 1, () => 0)));
-    return removed.reduce((sum, count) => sum + count, 0);
-  };
+  const prune = (now = Date.now()) => pruneDir(dir, now);
 
   return { runOnce, prune };
 };

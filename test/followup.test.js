@@ -240,6 +240,26 @@ describe('managed permission auto-approval', () => {
     }
   });
 
+  test('leaves out a free-text title that could carry a command or token', async () => {
+    const child = new EventEmitter();
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    const rpc = openManagedRpc({ kind: 'acp' }, { spawnFn: () => child });
+    try {
+      const pending = rpc.request('session/prompt', {});
+      const params = { ...permission('execute'), toolCall: { toolCallId: 't', kind: 'execute', title: 'curl -H "Authorization: TOKEN-123" x' } };
+      child.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: 6, method: 'session/request_permission', params })}
+`);
+      const error = await pending.catch((caught) => caught);
+      assert.match(error.message, /工具類型 execute/);
+      assert.doesNotMatch(error.message, /TOKEN-123|curl/);
+    } finally {
+      rpc.close();
+      child.emit('close', 0);
+    }
+  });
+
   test('task auto_approve is limited to the kinds allowed in config', async () => {
     await saveConfig({ managed: { autoApprove: ['read', 'search'] } }, home);
     const store = createTaskStore(home);

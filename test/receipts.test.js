@@ -72,6 +72,13 @@ describe('request_id receipts', () => {
     assert.equal(calls, 0);
   });
 
+  test('keeps no error text that might echo message content in an uncertain receipt', async () => {
+    const timedOut = Object.assign(new Error('codex queue 逾時：請檢查 TOKEN-123'), { uncertain: true });
+    await assert.rejects(receipts.runOnce(request(), async () => { throw timedOut; }));
+    const [file] = fs.readdirSync(path.join(home, 'receipts'));
+    assert.doesNotMatch(fs.readFileSync(path.join(home, 'receipts', file), 'utf8'), /TOKEN-123/);
+  });
+
   test('treats a failure after commit as uncertain and reports reserved ids', async () => {
     const run = async ({ commit }) => {
       await commit();

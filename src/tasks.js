@@ -159,7 +159,6 @@ export const createTaskTools = ({
       effort: effort ?? (nextProvider === existing.provider ? existing.effort : undefined),
     });
     const resumeSessionId = existing.sessions?.[nextProvider];
-    await commit();
     const updated = await store.update(id, {
       provider: nextProvider,
       model: resolved.model ?? null,
@@ -178,6 +177,7 @@ export const createTaskTools = ({
       launcher: null,
       ...(prompt?.trim() ? { prompt: `${existing.prompt}\n\n後續指示：${prompt.slice(0, 32000)}` } : {}),
     });
+    await commit();
     const nextPrompt = resumeSessionId
       ? (prompt?.trim() || '請接續先前未完成的工作。')
       : buildTaskPrompt(updated, { isResume: true, extraPrompt: prompt?.trim() });
@@ -194,13 +194,18 @@ export const createTaskTools = ({
   // 重送時回傳任務目前的狀態，收據只存任務 id
   const replayTask = { save: (task) => ({ taskId: task.id }), replay: ({ taskId }) => get({ id: taskId }) };
 
-  const start = ({ request_id, ...params }) => receipts.runOnce({
-    op: 'start_task',
-    scope: params.from_source && params.from_id ? `${params.from_source}:${params.from_id.toLowerCase()}` : 'anon',
-    requestId: request_id,
-    params,
-    reserved: { taskId: randomUUID() },
-  }, ({ commit, reserved }) => startTask(params, { taskId: reserved.taskId, commit }), replayTask);
+  // 沒有發起端時以實際工作目錄區分，避免不同專案共用同一個 request_id 時拿到別人的任務
+  const start = ({ request_id, ...input }) => {
+    const params = { ...input, cwd: input.cwd ?? defaultCwd };
+    const scope = params.from_source && params.from_id
+      ? `${params.from_source}:${params.from_id.toLowerCase()}`
+      : `anon:${path.resolve(params.cwd).toLowerCase()}`;
+    return receipts.runOnce(
+      { op: 'start_task', scope, requestId: request_id, params, reserved: { taskId: randomUUID() } },
+      ({ commit, reserved }) => startTask(params, { taskId: reserved.taskId, commit }),
+      replayTask,
+    );
+  };
 
   const resume = ({ request_id, ...params }) => receipts.runOnce({
     op: 'resume_task',

@@ -7,6 +7,8 @@ const START_TIMEOUT = 45_000;
 export const TURN_TIMEOUT = 30 * 60_000;
 
 const TITLE_MAX = 120;
+// 只接受像 server/tool 這種識別碼；含空白的自由文字可能夾帶指令或 token
+const TOOL_ID = /^[\w.-]+(?:\/[\w.-]+)*$/;
 
 export class UserActionRequired extends Error {
   constructor(message, { toolKind = null } = {}) {
@@ -19,7 +21,8 @@ export class UserActionRequired extends Error {
 const actionRequired = (method, params) => {
   if (method !== 'session/request_permission') return new UserActionRequired(`${method} 需要使用者確認。`);
   const toolKind = params?.toolCall?.kind ?? 'other';
-  const title = label(params?.toolCall?.title, TITLE_MAX);
+  const raw = label(params?.toolCall?.title, TITLE_MAX);
+  const title = TOOL_ID.test(raw) ? raw : '';
   const detail = title ? `工具類型 ${toolKind}：「${title}」` : `工具類型 ${toolKind}`;
   return new UserActionRequired(`${method} 需要使用者確認（${detail}）。`, { toolKind });
 };

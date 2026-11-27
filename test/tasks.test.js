@@ -104,6 +104,42 @@ describe('request_id makes task dispatch idempotent', () => {
     assert.equal((await store.list()).length, 1);
   });
 
+  test('anonymous start_task requests from different projects do not collide', async () => {
+    const { tasks, store, launched } = makeTasks();
+    const otherDir = await fs.mkdtemp(path.join(os.tmpdir(), 'session-bridge-cwd2-'));
+    try {
+      const otherTasks = createTaskTools({ store, registry: createDefaultRegistry({ home }), defaultCwd: otherDir,
+        launcher: async (opts) => { launched.push(opts); return { launcher: 'wt:tab', pid: 1 }; } });
+      const args = { provider: 'codex', execution_mode: 'terminal', prompt: '同樣的交辦', request_id: 'same-key' };
+
+      const first = await tasks.start(args);
+      const second = await otherTasks.start(args);
+
+      assert.notEqual(second.id, first.id);
+      assert.equal(launched.length, 2);
+    } finally {
+      await fs.rm(otherDir, { recursive: true, force: true });
+    }
+  });
+
+  test('resume_task can be retried with the same request_id when saving the task failed', async () => {
+    const { tasks, store, launched } = makeTasks();
+    const task = await tasks.start({ ...startArgs, cwd: workdir });
+    await store.update(task.id, { status: 'completed' });
+    let failOnce = true;
+    const flakyStore = { ...store, update: async (...args) => {
+      if (failOnce) { failOnce = false; throw new Error('磁碟已滿'); }
+      return store.update(...args);
+    } };
+    const flakyTasks = createTaskTools({ store: flakyStore, registry: createDefaultRegistry({ home }), defaultCwd: workdir,
+      launcher: async (opts) => { launched.push(opts); return { launcher: 'wt:tab', pid: 1 }; } });
+
+    await assert.rejects(flakyTasks.resume({ id: task.id, prompt: '再試', request_id: 'resume-retry' }), /磁碟已滿/);
+    await flakyTasks.resume({ id: task.id, prompt: '再試', request_id: 'resume-retry' });
+
+    assert.equal(launched.length, 2);
+  });
+
   test('resume_task with the same request_id appends the follow-up only once', async () => {
     const { tasks, store, launched } = makeTasks();
     const task = await tasks.start({ ...startArgs, cwd: workdir });

@@ -71,8 +71,7 @@ export const pruneStorage = async ({
     }
   }
 
-  stats.receiptsRemoved = await createReceipts(home).prune(now);
-  return stats;
+  return { ...stats, receiptsRemoved: await createReceipts(home).prune(now) };
 };
 
 /** 節流自動清理（預設每 24 小時最多執行一次，失敗不影響主流程） */
