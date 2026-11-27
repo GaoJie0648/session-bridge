@@ -300,9 +300,11 @@ describe('automatic report survives delivery failures', () => {
   test('stores the reply and returns quickly when the recipient is busy', async () => {
     await askAgy();
     setup({ autoLockWaitMs: 30 });
-    const lockFile = path.join(root, `codex-${CODEX.id}`, 'deliver.lock');
-    fs.mkdirSync(path.dirname(lockFile), { recursive: true });
-    fs.writeFileSync(lockFile, JSON.stringify({ pid: process.pid, at: Date.now(), token: 'busy' }));
+    let release;
+    let held;
+    const holding = new Promise((resolve) => { held = resolve; });
+    const holder = mailbox.withLock(CODEX, 'deliver', () => new Promise((resolve) => { release = resolve; held(); }));
+    await holding;
 
     const forwarded = await messaging.onStop({ ...AGY, lastMessage: '設定沒問題。' });
 
@@ -310,6 +312,42 @@ describe('automatic report survives delivery failures', () => {
     assert.equal((await mailbox.list(AGY, 'active')).length, 0);
     assert.equal((await mailbox.list(CODEX, 'pending')).length, 1);
     assert.equal(queued.length, 0);
+    release();
+    await holder;
+  });
+
+  test('reuses the reply of an interrupted stop hook instead of writing a second one', async () => {
+    await askAgy();
+    let refuse = true;
+    setup({ mailbox: { ...mailbox, move: async (address, id, from, to) => {
+      if (refuse && from === 'active') {
+        refuse = false;
+        throw new Error('hook 在結案前被終止');
+      }
+      return mailbox.move(address, id, from, to);
+    } } });
+    await messaging.onStop({ ...AGY, lastMessage: '第一次回覆' });
+    assert.equal(queued.length, 1);
+    assert.equal((await mailbox.list(AGY, 'active')).length, 1);
+    setup();
+
+    await messaging.onStop({ ...AGY, lastMessage: '第二次回覆' });
+
+    assert.equal(queued.length, 0);
+    assert.equal((await mailbox.list(AGY, 'active')).length, 0);
+  });
+
+  test('treats an unreadable delivery note as uncertain', async () => {
+    await askAgy();
+    failWith(new Error('codex queue 失敗'));
+    await messaging.onStop({ ...AGY, lastMessage: '設定沒問題。' });
+    const [pending] = await mailbox.list(CODEX, 'pending');
+    await mailbox.noteDelivery(CODEX, pending.id, '');
+    setup();
+
+    await messaging.send({ from: CLAUDE, to: CODEX, text: '下一則' });
+
+    assert.equal(queued.filter(({ text }) => /設定沒問題。/.test(text)).length, 0);
   });
 
   test('leaves the request active when the reply cannot be stored', async () => {

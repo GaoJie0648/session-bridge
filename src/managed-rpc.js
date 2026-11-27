@@ -2,14 +2,10 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 
 import { ACP_TOOL_KINDS } from './config.js';
-import { label, parseJson } from './util.js';
+import { parseJson } from './util.js';
 
 const START_TIMEOUT = 45_000;
 export const TURN_TIMEOUT = 30 * 60_000;
-
-const TITLE_MAX = 120;
-// 只接受至少含一個斜線的 server/tool 識別碼；單一字串或含空白的自由文字可能就是 token 或指令
-const TOOL_ID = /^[\w.-]+(?:\/[\w.-]+)+$/;
 
 export class UserActionRequired extends Error {
   constructor(message, { toolKind = null } = {}) {
@@ -18,15 +14,13 @@ export class UserActionRequired extends Error {
   }
 }
 
-// 只取類型與名稱，工具參數可能含機密，不放進會轉寄給派工端的錯誤訊息
+// 只寫出工具類型：標題與參數都是工具端的自由文字，可能夾帶指令或 token，不放進會轉寄給派工端的錯誤訊息
 const actionRequired = (method, params) => {
   if (method !== 'session/request_permission') return new UserActionRequired(`${method} 需要使用者確認。`);
   const reported = params?.toolCall?.kind;
   const toolKind = ACP_TOOL_KINDS.includes(reported) ? reported : 'other';
-  const raw = label(params?.toolCall?.title, TITLE_MAX);
-  const title = TOOL_ID.test(raw) ? raw : '';
-  const detail = title ? `工具類型 ${toolKind}：「${title}」` : `工具類型 ${toolKind}`;
-  return new UserActionRequired(`${method} 需要使用者確認（${detail}）。`, { toolKind });
+  const hint = toolKind === 'other' ? '；MCP 工具也屬於這一類' : '';
+  return new UserActionRequired(`${method} 需要使用者確認（工具類型 ${toolKind}${hint}）。`, { toolKind });
 };
 
 export const openManagedRpc = ({ executable, args, kind }, { cwd, env, spawnFn = spawn, approve = () => null }) => {

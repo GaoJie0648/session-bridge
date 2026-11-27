@@ -33,6 +33,8 @@ const ifMissing = (fallback) => (error) => {
 
 const sentAtOf = (name) => Number(name.split('-')[0]);
 
+export const newMessageId = () => `${Date.now()}-${randomUUID().slice(0, 8)}`;
+
 /**
  * 每個 session 一個信箱目錄，訊息依狀態放在 new / active / done 子目錄，以改名搬移確保只被取走一次
  * @param {string} root
@@ -51,9 +53,8 @@ export const createMailbox = (root = defaultMailboxRoot()) => {
     return contents.map(parseJson).filter(Boolean);
   };
 
-  const add = async ({ from, to, text, auto = false, expectsReply = !auto, fromCwd }, state = 'new') => {
+  const add = async ({ id = newMessageId(), from, to, text, auto = false, expectsReply = !auto, fromCwd }, state = 'new') => {
     const now = Date.now();
-    const id = `${now}-${randomUUID().slice(0, 8)}`;
     const message = {
       id,
       from,
@@ -91,7 +92,13 @@ export const createMailbox = (root = defaultMailboxRoot()) => {
 
   // 投遞結果另存一個小檔（不經改名），本機搬檔失敗時下次能看出已經送過
   const deliveryFile = (address, messageId) => path.join(stateDir(address, 'pending'), `${fileName(messageId)}.delivered`);
-  const noteDelivery = (address, messageId, delivery) => fs.writeFile(deliveryFile(address, messageId), delivery);
+  // 以暫存檔加改名更新，避免改寫到一半中斷而留下空紀錄
+  const noteDelivery = async (address, messageId, delivery) => {
+    const file = deliveryFile(address, messageId);
+    const temporary = `${file}.${randomUUID()}.tmp`;
+    await fs.writeFile(temporary, delivery);
+    await retryBusy(() => fs.rename(temporary, file));
+  };
   const deliveryOf = (address, messageId) => fs.readFile(deliveryFile(address, messageId), 'utf8').catch(ifMissing(null));
   const clearDelivery = (address, messageId) => retryBusy(() => fs.unlink(deliveryFile(address, messageId)))
     .catch(ifMissing(undefined));

@@ -87,7 +87,7 @@ server.registerTool('search_sessions', {
 
 const sessionId = (what) => z.string().max(128).describe(`${what}的 session id`);
 const requestId = z.string().regex(REQUEST_ID).optional()
-  .describe('選填的冪等鍵（英數字、- 與 _，最多 128 字）。逾時或斷線後用同一個 request_id 重送，不會重複執行，會回傳第一次的結果；內容不同時請換新的 id');
+  .describe('選填的冪等鍵（英數字、- 與 _，最多 128 字）。逾時或斷線後用同一個 request_id 重送，不會重複執行：已完成時回傳第一次的結果，仍在處理或無法確認前次結果時會說明原因而不重跑；內容不同時請換新的 id');
 
 server.registerTool('send_message', {
   description: `傳訊息給這台機器上另一個 ${providerNames.join(' / ')} session，用於交接工作、提問或回報結果。訊息會附上來源 session 定位，對方如需確認授權可直接用 read_session(roles=["user"]) 查證原話。只在使用者要求交接或協作時使用。`,

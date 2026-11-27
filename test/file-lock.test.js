@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 
 import { retryBusy, withFileLock } from '../src/file-lock.js';
+
+const lockModule = pathToFileURL(path.resolve('src/file-lock.js')).href;
+const systemSupported = ['win32', 'linux'].includes(process.platform);
 
 let dir;
 let file;
@@ -15,35 +20,65 @@ beforeEach(() => {
 });
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-describe('cross-process file lock', () => {
-  test('runs callers one at a time and releases the lock afterwards', async () => {
-    const order = [];
-    const job = (name) => withFileLock(file, async () => {
-      order.push(`${name}:start`);
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      order.push(`${name}:end`);
-    }, { pollMs: 5 });
+const serialised = async (strategy) => {
+  const order = [];
+  const job = (name) => withFileLock(file, async () => {
+    order.push(`${name}:start`);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    order.push(`${name}:end`);
+  }, { pollMs: 5, strategy });
+  await Promise.all([job('a'), job('b'), job('c')]);
+  return order.map((step) => step.split(':')[1]);
+};
 
-    await Promise.all([job('a'), job('b')]);
+// 另開一個程序持有同一把鎖，印出 ready 後一直等，直到被終止
+const holdInChild = async () => {
+  const script = `import { withFileLock } from ${JSON.stringify(lockModule)};
+await withFileLock(${JSON.stringify(file)}, () => { console.log('ready'); setInterval(() => {}, 1000); return new Promise(() => {}); });`;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'pipe', 'inherit'] });
+  await new Promise((resolve) => child.stdout.once('data', resolve));
+  return child;
+};
 
-    assert.deepEqual(order.map((step) => step.split(':')[1]), ['start', 'end', 'start', 'end']);
-    assert.equal(fs.existsSync(file), false);
+describe('system lock (named pipe / abstract socket)', { skip: !systemSupported }, () => {
+  test('runs callers in one process one at a time', async () => {
+    assert.deepEqual(await serialised('system'), ['start', 'end', 'start', 'end', 'start', 'end']);
+  });
+
+  test('is busy while another process holds it and free once that process is killed', async () => {
+    const child = await holdInChild();
+    try {
+      await assert.rejects(withFileLock(file, async () => 'never', { pollMs: 5, timeoutMs: 100 }), /忙碌/);
+    } finally {
+      child.kill('SIGKILL');
+      await new Promise((resolve) => child.once('exit', resolve));
+    }
+    assert.equal(await withFileLock(file, async () => 'free', { pollMs: 5, timeoutMs: 2000 }), 'free');
   });
 
   test('releases the lock when the callback throws', async () => {
     await assert.rejects(withFileLock(file, async () => { throw new Error('boom'); }), /boom/);
-    assert.equal(await withFileLock(file, async () => 'again'), 'again');
+    assert.equal(await withFileLock(file, async () => 'again', { timeoutMs: 200 }), 'again');
+  });
+});
+
+describe('file lock fallback', () => {
+  const options = { pollMs: 5, strategy: 'file' };
+
+  test('runs callers one at a time and removes the lock file afterwards', async () => {
+    assert.deepEqual(await serialised('file'), ['start', 'end', 'start', 'end', 'start', 'end']);
+    assert.equal(fs.existsSync(file), false);
   });
 
   test('takes over a lock left by a process that no longer exists', async () => {
-    fs.writeFileSync(file, JSON.stringify({ pid: 2 ** 31 - 2, at: Date.now() }));
-    assert.equal(await withFileLock(file, async () => 'taken', { pollMs: 5 }), 'taken');
+    fs.writeFileSync(file, JSON.stringify({ pid: 2 ** 31 - 2, at: Date.now(), token: 'dead' }));
+    assert.equal(await withFileLock(file, async () => 'taken', options), 'taken');
   });
 
   test('does not delete a lock that another holder took over in the meantime', async () => {
     await withFileLock(file, async () => {
       fs.writeFileSync(file, JSON.stringify({ pid: process.pid, at: Date.now(), token: 'someone-else' }));
-    });
+    }, options);
     assert.match(fs.readFileSync(file, 'utf8'), /someone-else/);
   });
 
@@ -56,7 +91,7 @@ describe('cross-process file lock', () => {
       if (inside > 1) overlap = true;
       await new Promise((resolve) => setTimeout(resolve, 15));
       inside -= 1;
-    }, { pollMs: 1 });
+    }, { ...options, pollMs: 1 });
 
     await Promise.all([job(), job(), job()]);
 
@@ -67,12 +102,12 @@ describe('cross-process file lock', () => {
     fs.writeFileSync(file, '');
     const old = new Date(Date.now() - 60_000);
     fs.utimesSync(file, old, old);
-    assert.equal(await withFileLock(file, async () => 'taken', { pollMs: 5, timeoutMs: 200 }), 'taken');
+    assert.equal(await withFileLock(file, async () => 'taken', { ...options, timeoutMs: 200 }), 'taken');
   });
 
-  test('gives up with a clear error when the holder keeps the lock too long', async () => {
-    fs.writeFileSync(file, JSON.stringify({ pid: process.pid, at: Date.now() }));
-    await assert.rejects(withFileLock(file, async () => 'never', { pollMs: 5, timeoutMs: 30 }), /忙碌/);
+  test('gives up with a clear error when a live holder keeps the lock', async () => {
+    fs.writeFileSync(file, JSON.stringify({ pid: process.pid, at: Date.now(), token: 'live' }));
+    await assert.rejects(withFileLock(file, async () => 'never', { ...options, timeoutMs: 30 }), /忙碌/);
   });
 });
 

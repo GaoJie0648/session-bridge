@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 
 import { maybeAutoPrune } from './cleanup.js';
-import { STATES } from './mailbox.js';
+import { STATES, newMessageId } from './mailbox.js';
 import { logError, truncate } from './util.js';
 
 const cliScriptPath = fileURLToPath(new URL('./cli.js', import.meta.url)).replaceAll('\\', '/');
@@ -17,6 +17,7 @@ const MARKER = /\[session-bridge:(\d+-[0-9a-f]{8})\]/g;
 // Stop hook 有執行時限（agy 30 秒），回覆先存進 pending，收件端忙碌時不久等
 const AUTO_LOCK_WAIT_MS = 5000;
 const STOP_LOCK_WAIT_MS = 10_000;
+const KNOWN_DELIVERY = new Set(['delivered', 'uncertain']);
 
 const same = (a, b) => a.source === b.source && a.id.toLowerCase() === b.id.toLowerCase();
 const nameOf = ({ source, id }) => `${source} ${id}`;
@@ -134,9 +135,9 @@ export const createMessaging = ({
   // 只有明確失敗才留在 pending；結果不確定時寧可不重送，避免對方收到兩次
   const attempt = async (deliver, message) => {
     const noted = await mailbox.deliveryOf(message.to, message.id);
-    if (noted) {
-      // 上次投遞到一半程序就結束了，對方可能已經收到
-      await settle(message, noted === 'delivering' ? 'uncertain' : noted);
+    if (noted !== null) {
+      // 上次投遞到一半程序就結束了（或紀錄無法辨識），對方可能已經收到
+      await settle(message, KNOWN_DELIVERY.has(noted) ? noted : 'uncertain');
       return true;
     }
     await mailbox.noteDelivery(message.to, message.id, 'delivering');
@@ -260,21 +261,31 @@ export const createMessaging = ({
     await moveAll(self, wanted, 'new', () => 'active');
   };
 
+  // 回覆 id 先寫進原請求：hook 在結案前被終止時，下一次 Stop 沿用同一封回覆，不會另寄一封
+  const answer = async (self, { to, requests }, text) => {
+    const earlier = requests.find((message) => message.replyId)?.replyId;
+    if (earlier && (await mailbox.find(to, earlier))) return;
+    const replyId = earlier ?? newMessageId();
+    const unlinked = requests.filter((message) => message.replyId !== replyId);
+    await Promise.all(unlinked.map((message) => mailbox.mark(self, message.id, 'active', { replyId })));
+    await post({ id: replyId, from: self, to, text, auto: true });
+  };
+
   // 同一個 session 重疊的 Stop hook 依序處理，後到的看到已結案就不會再寄一封
   const onStop = ({ source, id, lastMessage }) => mailbox.withLock({ source, id }, 'stop', async () => {
     const self = { source, id };
     const active = await mailbox.list(self, 'active');
-    const senders = active
+    const groups = active
       .map((message) => message.from)
-      .filter((from, index, all) => all.findIndex((other) => same(other, from)) === index);
+      .filter((from, index, all) => all.findIndex((other) => same(other, from)) === index)
+      .map((to) => ({ to, requests: active.filter((message) => same(message.from, to)) }));
     const text = truncate(lastMessage || NO_TEXT_REPLY, TEXT_MAX);
-    const results = await Promise.allSettled(senders.map((to) => post({ from: self, to, text, auto: true })));
+    const results = await Promise.allSettled(groups.map((group) => answer(self, group, text)));
     results.filter((result) => result.status === 'rejected').forEach((result) => logError(result.reason));
-    const replied = senders.filter((_, index) => results[index].status === 'fulfilled');
     // 回覆存不下來時原訊息維持處理中，下一回合結束時再回報
-    const answered = active.filter((message) => replied.some((to) => same(to, message.from)));
-    await moveAll(self, answered, 'active', () => 'done');
-    return replied;
+    const done = groups.filter((_, index) => results[index].status === 'fulfilled');
+    await moveAll(self, done.flatMap((group) => group.requests), 'active', () => 'done');
+    return done.map((group) => group.to);
   }, { timeoutMs: STOP_LOCK_WAIT_MS });
 
   return { send, post, takeNew, onPromptSubmit, onStop };

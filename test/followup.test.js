@@ -215,7 +215,7 @@ describe('managed permission auto-approval', () => {
     }
   });
 
-  test('names the blocked tool kind and title without leaking its arguments', async () => {
+  test('names only the blocked tool kind, never its title or arguments', async () => {
     const child = new EventEmitter();
     child.stdin = new PassThrough();
     child.stdout = new PassThrough();
@@ -231,8 +231,8 @@ describe('managed permission auto-approval', () => {
       const error = await pending.catch((caught) => caught);
       assert.ok(error instanceof UserActionRequired);
       assert.match(error.message, /工具類型 other/);
-      assert.match(error.message, /session-bridge\/read_session/);
-      assert.doesNotMatch(error.message, /TOKEN-123/);
+      assert.match(error.message, /MCP/);
+      assert.doesNotMatch(error.message, /read_session|TOKEN-123/);
       assert.equal(error.toolKind, 'other');
     } finally {
       rpc.close();
