@@ -242,6 +242,22 @@ describe('open', () => {
     assert.equal(launches.length, 0);
   });
 
+  test('re-checks the task inside the claim when a resume_task started it in the meantime', async () => {
+    files[ID(9)] = await oldFile('codex.jsonl');
+    await addTask({ n: 1, status: 'completed', executionMode: 'managed', sessions: { codex: ID(9) } });
+    let reads = 0;
+    const racing = {
+      dir: store.dir,
+      read: async (id) => {
+        reads += 1;
+        if (reads === 2) await store.update(id, { status: 'launched', managedPid: process.pid });
+        return store.read(id);
+      },
+    };
+    await assert.rejects(open(taskRow(1), { store: racing }), /執行/);
+    assert.equal(launches.length, 0);
+  });
+
   test('refuses a task that has no native session yet', async () => {
     await addTask({ n: 1, status: 'failed', executionMode: 'managed' });
     await assert.rejects(open(taskRow(1)), /session/);

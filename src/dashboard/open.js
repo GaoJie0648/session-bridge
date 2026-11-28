@@ -105,18 +105,27 @@ export const openRow = async (row, {
     cwd, model: target.model, effort: target.effort, resumeSessionId: target.sessionId,
   });
   await requireLaunchable(spec, target.source, platform);
-  return claimSession({ home, source: target.source, id: target.sessionId, now }, () => launcher({
-    taskDir: dir,
-    cwd,
-    title: `bridge:${target.source} ${target.sessionId.slice(0, 8)}`,
-    executable: spec.executable,
-    args: spec.args,
-    env: { SESSION_BRIDGE_HOME: home },
-    mode: 'tab',
-    wtPath,
-    ownerFiles: [ownerFile(home, target.source, target.sessionId)],
-  }));
+  return claimSession({ home, source: target.source, id: target.sessionId, now }, async () => {
+    // 鎖外讀到的任務狀態可能已被同時進行的 resume_task 改掉，鎖內再確認一次
+    if (row.kind === 'task') {
+      const current = await taskTarget(row, { store, force });
+      if (current.source !== target.source || current.sessionId !== target.sessionId) refuse('任務的 session 剛剛變更，請重新整理後再試。');
+    }
+    return launchFor({ target, dir, cwd, spec, home, wtPath, launcher });
+  });
 };
+
+const launchFor = ({ target, dir, cwd, spec, home, wtPath, launcher }) => launcher({
+  taskDir: dir,
+  cwd,
+  title: `bridge:${target.source} ${target.sessionId.slice(0, 8)}`,
+  executable: spec.executable,
+  args: spec.args,
+  env: { SESSION_BRIDGE_HOME: home },
+  mode: 'tab',
+  wtPath,
+  ownerFiles: [ownerFile(home, target.source, target.sessionId)],
+});
 
 /** 組出在目前 Windows Terminal 視窗右側分割窗格執行儀表板的指令 */
 export const buildPaneCommand = ({ wtPath, cwd, node, cli, all = false, intervalMs }) => {
