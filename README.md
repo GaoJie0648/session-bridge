@@ -21,11 +21,11 @@
 | `read_session` | 讀取對話文字（工具呼叫顯示一行摘要）。支援 `offset` / `limit` / `roles`（如 `roles=["user"]` 快速查證使用者原話） |
 | `get_entry` | 以 `[index]` 取得單一則完整內容（含工具輸入與輸出） |
 | `search_sessions` | 跨工具搜尋對話文字（不分大小寫，不含工具輸出） |
-| `send_message` | 傳訊息給另一個 session，並附上來源 session 查證指引 |
-| `get_message_status` | 查詢寄出的訊息是尚未讀取、對方處理中，或已結案 |
+| `send_message` | 傳訊息給另一個 session，並附上來源 session 查證指引；可帶 `request_id` 防重複送出 |
+| `get_message_status` | 查詢寄出的訊息狀態：尚未讀取、待補送（`pending`）、無法確認是否送達（`uncertain`）、對方處理中，或已結案 |
 | `check_inbox` | 取出指定 session 的未讀訊息 |
-| `start_task` | 啟動協作任務，支援 `model`、`effort`、`execution_mode`、`terminal_mode` 與完成自動回報 |
-| `resume_task` | 在原本的 session 接續任務（下一輪工作請用它，不要重開 `start_task`），或切換 provider 繼續 |
+| `start_task` | 啟動協作任務，支援 `model`、`effort`、`execution_mode`、`terminal_mode`、`request_id` 與完成自動回報 |
+| `resume_task` | 在原本的 session 接續任務（下一輪工作請用它，不要重開 `start_task`），或切換 provider 繼續；可帶 `request_id` |
 | `get_task` / `list_tasks` | 查看任務狀態、對應原生 session id、最新回合的回覆與用量 |
 | `get_usage` | 查詢單一任務、單一 session，或近期各工具彙總的 token 用量與本機可得的 rate limit 快照 |
 
@@ -34,9 +34,15 @@
 - `execution_mode: "managed"` 需要支援 stdio App Server 的 Codex CLI，或支援 ACP v1 的 agy。agy 續接前會檢查 `loadSession` 能力。背景執行時，`get_task` 會顯示原生 session ID 和結果。
 - `execution_mode: "terminal"` 或明確指定 `terminal_mode` 會開啟原生終端。續接預設沿用上一次的執行方式，也可以切換。
 - Claude Code 請傳入專案的絕對 `cwd`。若任務顯示 `waiting_for_workspace_trust`，請在 Claude Code 終端確認專案。從家目錄啟動的信任確認只維持該次 session。
-- 若背景任務回傳 `needs_user_action`，可用 `resume_task(id, execution_mode: "terminal")` 在原生終端接續同一個 session，由使用者處理登入或權限；或用 `managed.autoApprove` 讓背景 agy 自動允許指定類型的工具。`failed` 的 `error` 欄位會顯示啟動或回合錯誤。
+- 若背景任務回傳 `needs_user_action`，可用 `resume_task(id, execution_mode: "terminal")` 在原生終端接續同一個 session，由使用者處理登入或權限；或用 `managed.autoApprove` 讓背景 agy 自動允許指定類型的工具。背景 agy 卡在權限確認時，`needs_user_action` 會指出被擋的工具類型（不含標題與參數）。`failed` 的 `error` 欄位會顯示啟動或回合錯誤。
 - 前台任務會追蹤整個 session，不只第一回合：新回合開始時狀態回到 `running`，每回合結束都會更新 `output`。agy 把工作放到背景執行而先結束回合時，狀態是 `waiting_background`（`pendingBackground` 為未完成數量），中途回覆不轉寄；背景工作全部完成的那一回合結束時，才標記 `completed` 並把最後回覆送回發起端。注意：背景工作如果是 dev server 這類不會結束的程序，任務會一直停在 `waiting_background`，請用 `get_task` 查看進度。
 - `send_message` 可把訊息排入 agy 信箱。對閒置的 agy 任務，可用背景 `resume_task` 續接原對話並取信。
+
+### 防重複送出與可靠投遞
+
+- `send_message`、`start_task`、`resume_task` 可帶選填的 `request_id`（英數字、`-` 與 `_`，最多 128 字）。逾時或斷線後用同一個 `request_id` 重送不會重複執行：已完成時，`send_message` 回傳第一次的結果，`start_task` / `resume_task` 回傳該任務目前的狀態；仍在處理或無法確認前次結果時會說明原因而不重跑；參數不同則拒絕。紀錄存於 `~/.session-bridge/receipts/`，固定保留 7 天（不受 `retention` 設定影響）。
+- 收件端支援直接投遞時，自動回覆若暫時送不出去會保留為 `pending`，下次寄給同一個 session 時先依序補送。投遞逾時、無法確認對方是否收到的訊息標記為 `uncertain`，為避免重複不再自動重送。
+- 同一個信箱的投遞與 Stop hook 以跨程序鎖排隊。Windows 使用 named pipe、Linux 使用 abstract socket，程序結束（含被強制終止）時由系統自動釋放；其他平台退回檔案鎖。
 
 ## 安裝與初始化
 
@@ -66,7 +72,7 @@ node src/cli.js tasks
 node src/cli.js show <task-id>
 node src/cli.js usage --days 7
 
-# 手動清理過期任務、舊訊息與殘留空信箱目錄
+# 手動清理過期任務、舊訊息、過期收據與殘留空信箱目錄
 node src/cli.js prune
 ```
 
