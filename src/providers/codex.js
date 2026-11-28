@@ -14,6 +14,7 @@ import {
   oneLine,
   orElse,
   readJsonOr,
+  statRecentFile,
   streamJsonl,
   truncate,
 } from '../util.js';
@@ -100,12 +101,12 @@ const readTitles = async (root) => {
   return new Map(records.map((record) => [record.id, record.thread_name]));
 };
 
-const describeSession = async (file, titles) => {
+const describeSession = async (file, titles, stat) => {
   const meta = await firstRecord(file);
   const payload = meta?.type === 'session_meta' ? meta.payload : null;
   if (!payload || !file.endsWith(`-${payload.id}.jsonl`)) return null;
   if (payload.source && typeof payload.source === 'object') return null;
-  const { mtime } = await fsp.stat(file);
+  const { mtime } = stat ?? await fsp.stat(file);
   return {
     source: 'codex',
     id: payload.id,
@@ -133,6 +134,47 @@ export const listCodexSessions = async (root = defaultCodexRoot()) => {
     .map((dirent) => path.join(dirent.parentPath, dirent.name));
   const titles = await readTitles(root);
   const sessions = await Promise.all(files.map((file) => orElse(describeSession, null)(file, titles)));
+  return sessions.filter(Boolean);
+};
+
+const localDay = (date) => [date.getFullYear(), date.getMonth() + 1, date.getDate()]
+  .map((part, index) => String(part).padStart(index === 0 ? 4 : 2, '0')).join('/');
+
+const utcDay = (date) => date.toISOString().slice(0, 10).replaceAll('-', '/');
+
+const recentRollouts = async (dir, firstDay, lastDay, prefix = '') => {
+  const entries = await fsp.readdir(dir, { withFileTypes: true }).catch((error) => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  if (prefix.length === 10) {
+    return entries.filter((entry) => entry.isFile() && SESSION_FILE.test(entry.name))
+      .map((entry) => path.join(dir, entry.name));
+  }
+  const datePart = prefix ? /^\d{2}$/ : /^\d{4}$/;
+  const children = entries.filter((entry) => entry.isDirectory() && datePart.test(entry.name))
+    .map(({ name }) => ({ name, date: prefix ? `${prefix}/${name}` : name }))
+    .filter(({ date }) => date >= firstDay.slice(0, date.length) && date <= lastDay.slice(0, date.length));
+  return (await Promise.all(children.map(({ name, date }) =>
+    recentRollouts(path.join(dir, name), firstDay, lastDay, date)))).flat();
+};
+
+const listRecentCodexSessions = async (root, since) => {
+  const cutoff = new Date(since);
+  const now = new Date();
+  if (!Number.isFinite(+cutoff)) return [];
+  // 日期目錄可能使用本地或 UTC 日期，並保留前一天的 rollout 供跨午夜更新。
+  const previousLocal = new Date(cutoff.getFullYear(), cutoff.getMonth(), cutoff.getDate() - 1);
+  const previousUtc = new Date(+cutoff - 86_400_000);
+  const firstDay = [localDay(previousLocal), utcDay(previousUtc)].sort()[0];
+  const lastDay = [localDay(now), utcDay(now)].sort().at(-1);
+  const files = await recentRollouts(path.join(root, 'sessions'), firstDay, lastDay);
+  const candidates = (await Promise.all(files.map(async (file) => ({
+    file, stat: await statRecentFile(file, since),
+  })))).filter(({ stat }) => stat);
+  if (!candidates.length) return [];
+  const titles = await readTitles(root);
+  const sessions = await Promise.all(candidates.map(({ file, stat }) => orElse(describeSession, null)(file, titles, stat)));
   return sessions.filter(Boolean);
 };
 
@@ -187,6 +229,7 @@ export const createCodexProvider = ({
   deliverMessage: deliver ?? createCodexQueue(env, platform),
   findSession: (id) => orElse(lookup, null)(root ?? defaultCodexRoot(env), id.toLowerCase()),
   listSessions: () => listCodexSessions(root ?? defaultCodexRoot(env)),
+  listRecentSessions: ({ since }) => listRecentCodexSessions(root ?? defaultCodexRoot(env), since),
   readEntries: readCodexEntries,
   readUsage: readCodexUsage,
   buildManagedSpec: () => {

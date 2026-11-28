@@ -12,6 +12,7 @@ import {
   oneLine,
   orElse,
   readJsonOr,
+  statRecentFile,
   streamJsonl,
   truncate,
 } from '../util.js';
@@ -157,10 +158,10 @@ const readHead = async (file) => {
   return { startedAt, firstPrompt };
 };
 
-const describeSession = async (id, file, home) => {
+const describeSession = async (id, file, home, stat) => {
   const head = await readHead(file);
   if (!head.startedAt) return null;
-  const { mtime } = await fsp.stat(file);
+  const { mtime } = stat ?? await fsp.stat(file);
   const meta = await readJsonOr(metaFileFor(home, id), null).catch(() => null);
   return {
     source: 'agy',
@@ -181,19 +182,31 @@ const lookup = async (root, id, home) => {
   return fs.existsSync(file) ? describeSession(id, file, home) : null;
 };
 
-export const listAgySessions = async (root = defaultAgyRoot(), home = defaultHome()) => {
+const transcriptCandidates = async (root) => {
   if (!fs.existsSync(root)) return [];
   const dirents = await fsp.readdir(root, { withFileTypes: true });
-  const candidates = dirents
+  return dirents
     .filter((dirent) => dirent.isDirectory() && UUID_PATTERN.test(dirent.name))
     .map((dirent) => ({
       id: dirent.name,
       file: path.join(root, dirent.name, '.system_generated', 'logs', 'transcript.jsonl'),
-    }))
-    .filter(({ file }) => fs.existsSync(file));
+    }));
+};
+
+export const listAgySessions = async (root = defaultAgyRoot(), home = defaultHome()) => {
+  const candidates = (await transcriptCandidates(root)).filter(({ file }) => fs.existsSync(file));
   const sessions = await Promise.all(
     candidates.map(({ id, file }) => orElse(describeSession, null)(id, file, home)),
   );
+  return sessions.filter(Boolean);
+};
+
+const listRecentAgySessions = async (root, home, since) => {
+  const candidates = await transcriptCandidates(root);
+  const sessions = await Promise.all(candidates.map(async ({ id, file }) => {
+    const stat = await statRecentFile(file, since);
+    return stat ? orElse(describeSession, null)(id, file, home, stat) : null;
+  }));
   return sessions.filter(Boolean);
 };
 
@@ -222,6 +235,7 @@ export const createAgyProvider = ({
   supportsSyncInboxCheck: true,
   findSession: (id) => orElse(lookup, null)(root ?? defaultAgyRoot(env), id.toLowerCase(), home),
   listSessions: () => listAgySessions(root ?? defaultAgyRoot(env), home),
+  listRecentSessions: ({ since }) => listRecentAgySessions(root ?? defaultAgyRoot(env), home, since),
   readEntries: readAgyEntries,
   readUsage: readAgyUsage,
   readPendingBackground: readAgyPendingBackground,

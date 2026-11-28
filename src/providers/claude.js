@@ -17,6 +17,7 @@ import {
   orElse,
   parseJson,
   readJsonOr,
+  statRecentFile,
   streamJsonl,
   truncate,
 } from '../util.js';
@@ -152,10 +153,10 @@ const readTailTitle = async (file, size) => {
   }
 };
 
-const describeSession = async (file) => {
+const describeSession = async (file, stat) => {
   const head = await readHead(file);
   if (!head.startedAt) return null;
-  const { mtime, size } = await fsp.stat(file);
+  const { mtime, size } = stat ?? await fsp.stat(file);
   const title = await readTailTitle(file, size);
   return {
     source: 'claude',
@@ -178,7 +179,7 @@ const lookup = async (root, id) => {
   return null;
 };
 
-export const listClaudeSessions = async (root = defaultClaudeRoot()) => {
+const sessionFiles = async (root) => {
   if (!fs.existsSync(root)) return [];
   const projects = (await fsp.readdir(root, { withFileTypes: true })).filter((dirent) => dirent.isDirectory());
   const fileLists = await Promise.all(
@@ -190,7 +191,48 @@ export const listClaudeSessions = async (root = defaultClaudeRoot()) => {
         .map((dirent) => path.join(dir, dirent.name));
     }),
   );
-  const sessions = await Promise.all(fileLists.flat().map((file) => orElse(describeSession, null)(file)));
+  return fileLists.flat();
+};
+
+export const listClaudeSessions = async (root = defaultClaudeRoot()) => {
+  const files = await sessionFiles(root);
+  const sessions = await Promise.all(files.map((file) => orElse(describeSession, null)(file)));
+  return sessions.filter(Boolean);
+};
+
+const listRecentClaudeSessions = async (root, since) => {
+  const files = await sessionFiles(root);
+  const sessions = await Promise.all(files.map(async (file) => {
+    const stat = await statRecentFile(file, since);
+    return stat ? orElse(describeSession, null)(file, stat) : null;
+  }));
+  return sessions.filter(Boolean);
+};
+
+const isLivePid = (pid) => {
+  try {
+    return process.kill(pid, 0);
+  } catch (error) {
+    return error.code === 'EPERM';
+  }
+};
+
+const readLiveSession = async (file) => {
+  const record = await readJsonOr(file, null).catch(() => null);
+  if (!record) return null;
+  const { pid, sessionId, cwd, status, updatedAt } = record;
+  if (!Number.isInteger(pid) || pid <= 0 || pid > 0x7fff_ffff) return null;
+  if (typeof sessionId !== 'string' || !UUID_PATTERN.test(sessionId)) return null;
+  if (!['idle', 'busy', 'waiting'].includes(status)) return null;
+  if (typeof cwd !== 'string' || !Number.isFinite(updatedAt) || !isLivePid(pid)) return null;
+  return { id: sessionId.toLowerCase(), pid, status, cwd, updatedAt };
+};
+
+const listLiveClaudeSessions = async (configDir) => {
+  const dir = path.join(configDir, 'sessions');
+  const entries = await fsp.readdir(dir, { withFileTypes: true }).catch(() => []);
+  const files = entries.filter((entry) => entry.isFile() && entry.name.endsWith('.json'));
+  const sessions = await Promise.all(files.map(({ name }) => readLiveSession(path.join(dir, name))));
   return sessions.filter(Boolean);
 };
 
@@ -205,7 +247,12 @@ export const resolveClaudeCommand = (env = process.env, platform = process.platf
   return 'claude';
 };
 
-export const createClaudeProvider = ({ root, env = process.env, platform = process.platform } = {}) => ({
+export const createClaudeProvider = ({
+  root,
+  env = process.env,
+  platform = process.platform,
+  configDir = defaultClaudeConfigDir(env),
+} = {}) => ({
   name: 'claude',
   displayName: 'Claude Code',
   idPattern: UUID_PATTERN,
@@ -223,6 +270,8 @@ export const createClaudeProvider = ({ root, env = process.env, platform = proce
   },
   findSession: (id) => orElse(lookup, null)(root ?? defaultClaudeRoot(env), id.toLowerCase()),
   listSessions: () => listClaudeSessions(root ?? defaultClaudeRoot(env)),
+  listRecentSessions: ({ since }) => listRecentClaudeSessions(root ?? defaultClaudeRoot(env), since),
+  liveSessions: () => listLiveClaudeSessions(configDir),
   readEntries: readClaudeEntries,
   readUsage: readClaudeUsage,
   buildLaunchSpec: ({ model, effort, resumeSessionId }) => {

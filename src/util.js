@@ -46,6 +46,11 @@ export const firstRecord = async (file) => {
   return null;
 };
 
+export const statRecentFile = async (file, since) => {
+  const stat = await fsp.stat(file).catch(() => null);
+  return stat?.isFile() && stat.mtimeMs >= since ? stat : null;
+};
+
 /**
  * @param {string} text
  * @param {number} max
