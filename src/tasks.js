@@ -7,6 +7,7 @@ import { isActive, launchManaged, managedWorkerExited } from './managed-task.js'
 import { verifyHint } from './messaging.js';
 import { createDefaultRegistry } from './providers/registry.js';
 import { createReceipts } from './receipts.js';
+import { liveOwner, ownedMessage, ownerFile } from './session-owner.js';
 import { createTaskStore } from './task-store.js';
 import { launchInTerminal } from './terminal.js';
 
@@ -95,6 +96,7 @@ export const createTaskTools = ({
       },
       mode,
       splitDirection: config.terminal.splitDirection ?? 'auto',
+      ...(resumeSessionId ? { ownerFile: ownerFile(store.root, task.provider, resumeSessionId) } : {}),
     });
     return store.update(task.id, { launcher: launched.launcher });
   };
@@ -159,6 +161,8 @@ export const createTaskTools = ({
       effort: effort ?? (nextProvider === existing.provider ? existing.effort : undefined),
     });
     const resumeSessionId = existing.sessions?.[nextProvider];
+    const owner = resumeSessionId ? await liveOwner(store.root, nextProvider, resumeSessionId) : null;
+    if (owner) throw new Error(ownedMessage(owner));
     const updated = await store.update(id, {
       provider: nextProvider,
       model: resolved.model ?? null,

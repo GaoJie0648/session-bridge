@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 
-import { buildLauncherScript, launchInTerminal, toWindowsCommandLine } from '../src/terminal.js';
+import { buildLauncherScript, launchInTerminal, psQuote, toWindowsCommandLine } from '../src/terminal.js';
 
 const isWindows = process.platform === 'win32';
 const TRICKY = [
@@ -65,6 +65,19 @@ describe('launcher script', () => {
     assert.match(script, /ReadAllText\('C:\\tmp\\args\.txt'/);
     assert.match(script, /'bridge:agy ''quoted'''/);
     assert.doesNotMatch(script, /@__args/);
+  });
+
+  test('doubles curly single quotes, which PowerShell also treats as string delimiters', () => {
+    assert.equal(psQuote('a’b‘c\'d'), "'a’’b‘‘c''d'");
+  });
+
+  test('records the launcher PID while the CLI runs and removes it afterwards', () => {
+    const script = buildLauncherScript({ executable: 'C:\\agy\\agy.exe', argsFile: 'C:\\tmp\\args.txt', ownerFile: 'C:\\h\\owner.pid' });
+    const lines = script.split('\r\n');
+    const write = lines.findIndex((line) => line.includes("WriteAllText('C:\\h\\owner.pid', [string]$PID)"));
+    const start = lines.findIndex((line) => line.includes('WaitForExit()'));
+    const remove = lines.findIndex((line) => line.includes("Remove-Item -LiteralPath 'C:\\h\\owner.pid'"));
+    assert.ok(write >= 0 && write < start && start < remove);
   });
 
   const fakeSpawn = (onSpawn = () => {}) => (command, args) => {

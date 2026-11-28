@@ -9,6 +9,7 @@ import { initialState, reduce } from '../src/dashboard/state.js';
 import { renderFollow, renderList } from '../src/dashboard/render.js';
 import { displayWidth, fit } from '../src/dashboard/text.js';
 import { buildPaneCommand, openRow } from '../src/dashboard/open.js';
+import { ownerFile } from '../src/session-owner.js';
 import { runCli } from '../src/cli.js';
 import { createTaskStore } from '../src/task-store.js';
 
@@ -212,13 +213,14 @@ describe('open', () => {
   const launches = [];
   let live = [];
   let files = {};
+  let bin = {};
   const registry = {
     isValidSessionId: (source, id) => /^[0-9a-f-]{36}$/.test(id),
     get: (name) => ({
       liveSessions: name === 'claude' ? async () => live : undefined,
       findSession: async (id) => (files[id] ? { id, file: files[id] } : null),
       listSessions: async () => [],
-      buildLaunchSpec: ({ resumeSessionId, model }) => ({ executable: `${name}.exe`, args: ['resume', resumeSessionId, ...(model ? ['-m', model] : [])], promptFlag: null }),
+      buildLaunchSpec: ({ resumeSessionId, model }) => ({ executable: bin[name] ?? process.execPath, args: ['resume', resumeSessionId, ...(model ? ['-m', model] : [])], promptFlag: null }),
     }),
   };
   const launcher = async (options) => { launches.push(options); return { launcher: 'wt:tab' }; };
@@ -231,7 +233,7 @@ describe('open', () => {
     await fs.utimes(file, old, old);
     return file;
   };
-  beforeEach(() => { launches.length = 0; live = []; files = {}; });
+  beforeEach(() => { launches.length = 0; live = []; files = {}; bin = {}; });
 
   test('re-reads the task and refuses one that is running now, even with force', async () => {
     await addTask({ n: 1, status: 'running', executionMode: 'managed', managedPid: process.pid, sessions: { codex: ID(9) } });
@@ -249,7 +251,8 @@ describe('open', () => {
     await addTask({ n: 1, status: 'completed', executionMode: 'managed', sessions: { codex: ID(9) }, model: 'gpt-x' });
     await open(taskRow(1));
     assert.equal(launches.length, 1);
-    assert.equal(launches[0].executable, 'codex.exe');
+    assert.equal(launches[0].executable, process.execPath);
+    assert.equal(launches[0].ownerFile, ownerFile(home, 'codex', ID(9)));
     assert.deepEqual(launches[0].args, ['resume', ID(9), '-m', 'gpt-x']);
     assert.equal(launches[0].prompt, undefined);
     assert.equal(launches[0].cwd, projectA);
@@ -257,14 +260,26 @@ describe('open', () => {
     assert.equal(launches[0].env.SESSION_BRIDGE_TASK_ID, undefined);
   });
 
-  test('a second open of the same session needs force, also when two opens race', async () => {
+  test('two racing opens start one terminal, and force cannot skip the launch window', async () => {
     files[ID(9)] = await oldFile('codex.jsonl');
     await addTask({ n: 1, status: 'completed', executionMode: 'managed', sessions: { codex: ID(9) } });
     const results = await Promise.allSettled([open(taskRow(1)), open(taskRow(1))]);
     assert.deepEqual(results.map((r) => r.status).sort(), ['fulfilled', 'rejected']);
-    assert.match(results.find((r) => r.status === 'rejected').reason.message, /剛從儀表板開啟/);
-    await open(taskRow(1), { force: true });
+    assert.match(results.find((r) => r.status === 'rejected').reason.message, /正在從儀表板開啟/);
+    await assert.rejects(open(taskRow(1), { force: true }), /正在從儀表板開啟/);
+    await open(taskRow(1), { now: Date.now() + 31_000 });
     assert.equal(launches.length, 2);
+  });
+
+  test('a session whose launcher is still running cannot be opened again, even with force', async () => {
+    files[ID(9)] = await oldFile('codex.jsonl');
+    await addTask({ n: 1, status: 'completed', executionMode: 'managed', sessions: { codex: ID(9) } });
+    await fs.mkdir(path.dirname(ownerFile(home, 'codex', ID(9))), { recursive: true });
+    await fs.writeFile(ownerFile(home, 'codex', ID(9)), String(process.pid));
+    await assert.rejects(open(taskRow(1), { force: true }), new RegExp(`PID ${process.pid}`));
+    await fs.writeFile(ownerFile(home, 'codex', ID(9)), String(2 ** 31 - 2));
+    await open(taskRow(1));
+    assert.equal(launches.length, 1);
   });
 
   test('refuses a session written to within the last minute unless forced', async () => {
@@ -309,6 +324,10 @@ describe('open', () => {
     await fs.mkdir(semicolon);
     await assert.rejects(open({ ...row, cwd: semicolon }), /;/);
     await assert.rejects(open(row, { wtPath: null, platform: 'win32' }), /Windows Terminal/);
+    await assert.rejects(open({ ...row, cwd: '\\\\evil-host\\share\\repo' }, { platform: 'win32' }), /本機/);
+    await assert.rejects(open({ ...row, cwd: '//evil-host/share/repo' }, { platform: 'win32' }), /本機/);
+    bin = { claude: 'claude' };
+    await assert.rejects(open(row), /安裝路徑/);
     assert.equal(launches.length, 0);
   });
 

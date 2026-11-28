@@ -5,22 +5,43 @@ import path from 'node:path';
 import { withFileLock } from '../file-lock.js';
 import { isActive } from '../managed-task.js';
 import { lookupSession } from '../providers/registry.js';
+import { liveOwner, ownedMessage, ownerFile } from '../session-owner.js';
 import { currentTaskState } from '../tasks.js';
 import { detectWindowsTerminal, launchInTerminal } from '../terminal.js';
 import { readJsonOr } from '../util.js';
 
 // 剛寫入過的 session 多半還開在某個終端裡
 const JUST_ACTIVE_MS = 60 * 1000;
-// 從儀表板開過的 session，這段時間內再開要明確強制
-const REOPEN_GUARD_MS = 10 * 60 * 1000;
+// 啟動腳本寫下持有者 PID 之前的空檔；這段時間內一律視為啟動中
+const LAUNCHING_MS = 30 * 1000;
 const PANE_TITLE = 'session-bridge';
 const FORCE_HINT = '確定沒有開啟時按 O 強制接手。';
+const WINDOWS_LOCAL_PATH = /^[A-Za-z]:[\\/]/;
 
 const refuse = (message) => { throw new Error(message); };
 
 // Windows Terminal 會把參數裡的分號當成下一個子命令的開頭
 const assertWtSafe = (...values) => {
   if (values.some((value) => String(value).includes(';'))) refuse('路徑含有分號（;），Windows Terminal 會把它當成指令分隔，無法安全開啟。');
+};
+
+// 工作目錄來自 session 紀錄；網路分享路徑光是 stat 就可能送出 SMB 驗證，所以在任何檔案系統存取前擋下
+const assertLocalPath = (dir, platform) => {
+  if (!dir || !path.isAbsolute(dir)) refuse(`找不到這個 session 的工作目錄：${dir || '（未記錄）'}`);
+  if (platform === 'win32' && !WINDOWS_LOCAL_PATH.test(dir)) refuse(`只接手本機磁碟上的 session，這個工作目錄不是本機路徑：${dir}`);
+};
+
+const requireDir = async (dir, platform) => {
+  assertLocalPath(dir, platform);
+  if (!(await fs.stat(dir).catch(() => null))?.isDirectory()) refuse(`找不到這個 session 的工作目錄：${dir}`);
+  assertWtSafe(dir);
+  return dir;
+};
+
+// 執行檔要是已安裝的絕對路徑；裸指令名稱在 Windows 會先找工作目錄，可能執行到專案裡的同名程式
+const requireExecutable = async (executable, source) => {
+  const stat = path.isAbsolute(executable) ? await fs.stat(executable).catch(() => null) : null;
+  if (!stat?.isFile()) refuse(`找不到 ${source} 的安裝路徑，無法安全接手；請確認已安裝，或以 SESSION_BRIDGE_${source.toUpperCase()} 指定執行檔的完整路徑。`);
 };
 
 const taskTarget = async (row, { store, force }) => {
@@ -48,17 +69,13 @@ const refuseIfJustActive = async (registry, target, now) => {
   if (stat && now - stat.mtimeMs < JUST_ACTIVE_MS) refuse(`這個 session 一分鐘內還有活動，可能仍開在其他終端；${FORCE_HINT}`);
 };
 
-const requireDir = async (dir) => {
-  const stat = dir && path.isAbsolute(dir) ? await fs.stat(dir).catch(() => null) : null;
-  if (!stat?.isDirectory()) refuse(`找不到這個 session 的工作目錄：${dir || '（未記錄）'}`);
-  return dir;
-};
-
-// 同一把鎖內檢查與寫入標記並啟動，連按兩次或兩個儀表板同時開也只會開出一個
-const claimAndLaunch = async ({ dir, force, now }, launch) => withFileLock(path.join(dir, 'open.lock'), async () => {
+// 同一把鎖內確認沒有持有者、不在啟動中，再寫標記並啟動；確認得到的衝突連 O 也不放行
+const claimAndLaunch = async ({ home, target, dir, now }, launch) => withFileLock(path.join(dir, 'open.lock'), async () => {
+  const owner = await liveOwner(home, target.source, target.sessionId);
+  if (owner) refuse(ownedMessage(owner));
   const marker = path.join(dir, 'opened.json');
   const previous = await readJsonOr(marker, null).catch(() => null);
-  if (!force && previous && now - previous.at < REOPEN_GUARD_MS) refuse(`這個 session 剛從儀表板開啟過；若那個分頁已關閉，按 O 強制接手。`);
+  if (previous && now - previous.at < LAUNCHING_MS) refuse('這個 session 正在從儀表板開啟，請稍候再試。');
   await fs.mkdir(dir, { recursive: true });
   await fs.writeFile(marker, JSON.stringify({ at: now }));
   return launch();
@@ -74,8 +91,7 @@ export const openRow = async (row, {
 }) => {
   const target = row.kind === 'task' ? await taskTarget(row, { store, force }) : await sessionTarget(row, { registry, force });
   if (!registry.isValidSessionId(target.source, target.sessionId)) refuse('session id 格式不正確，拒絕開啟。');
-  const cwd = await requireDir(target.cwd);
-  assertWtSafe(cwd);
+  const cwd = await requireDir(target.cwd, platform);
   if (platform === 'win32' && !wtPath) refuse('找不到 Windows Terminal（wt），無法安全開啟新分頁。');
   if (!force) await refuseIfJustActive(registry, target, now);
   const dir = path.join(home, 'cache', 'open', `${target.source}-${target.sessionId.toLowerCase()}`);
@@ -83,7 +99,8 @@ export const openRow = async (row, {
   const spec = registry.get(target.source).buildLaunchSpec({
     cwd, model: target.model, effort: target.effort, resumeSessionId: target.sessionId,
   });
-  return claimAndLaunch({ dir, force, now }, () => launcher({
+  await requireExecutable(spec.executable, target.source);
+  return claimAndLaunch({ home, target, dir, now }, () => launcher({
     taskDir: dir,
     cwd,
     title: `bridge:${target.source} ${target.sessionId.slice(0, 8)}`,
@@ -92,6 +109,7 @@ export const openRow = async (row, {
     env: { SESSION_BRIDGE_HOME: home },
     mode: 'tab',
     wtPath,
+    ownerFile: ownerFile(home, target.source, target.sessionId),
   }));
 };
 

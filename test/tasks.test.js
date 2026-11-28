@@ -15,6 +15,7 @@ import { openManagedRpc, UserActionRequired } from '../src/managed-rpc.js';
 import { launchManaged, runManagedTask } from '../src/managed-task.js';
 import { createMessaging } from '../src/messaging.js';
 import { createDefaultRegistry } from '../src/providers/registry.js';
+import { ownerFile } from '../src/session-owner.js';
 import { createTaskStore } from '../src/task-store.js';
 import { createTaskTools } from '../src/tasks.js';
 import { buildTerminalCommand } from '../src/terminal.js';
@@ -276,6 +277,13 @@ describe('foreground task dispatch, model/effort, and hook lifecycle', () => {
     assert.ok(launched[3].args.includes('--resume'));
     assert.ok(launched[3].args.includes(CLAUDE_ID));
     assert.ok(launched[3].args.includes('low'));
+    assert.equal(launched[3].ownerFile, ownerFile(home, 'claude', CLAUDE_ID));
+
+    // 原生 CLI 仍開著（持有者 PID 存活）時，resume_task 不能再開第二個
+    await fs.mkdir(path.dirname(ownerFile(home, 'claude', CLAUDE_ID)), { recursive: true });
+    await fs.writeFile(ownerFile(home, 'claude', CLAUDE_ID), String(process.pid));
+    await assert.rejects(tasks.resume({ id: claudeTask.id, prompt: '再跑一次' }), /已由 session-bridge 開在另一個終端/);
+    assert.equal(launched.length, 4);
   });
 });
 

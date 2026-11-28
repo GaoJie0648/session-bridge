@@ -7,8 +7,8 @@ import { spawn } from 'node:child_process';
 import { TERMINAL_MODES } from './config.js';
 import { findOnPath } from './util.js';
 
-// PowerShell 單引號字串轉義：將單引號加倍即可安全包覆任意文字
-const psQuote = (value) => `'${String(value).replaceAll("'", "''")}'`;
+// PowerShell 單引號字串轉義：彎引號（‘ ’ ‚ ‛）也是字串界定符，同樣加倍才能安全包覆任意文字
+export const psQuote = (value) => `'${String(value).replace(/['‘’‚‛]/g, '$&$&')}'`;
 
 // 依 Windows argv 解析規則（CommandLineToArgvW / MSVC CRT）包覆單一參數
 const windowsArg = (arg) => `"${String(arg).replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')}"`;
@@ -31,7 +31,7 @@ const assertLaunchable = (executable, commandLine) => {
  * 產生暫存啟動腳本，以預先跳脫好的命令列直接啟動目標 CLI，並在 CLI 結束後保留終端互動。
  * 不用 `& exe @args`：Windows PowerShell 5.1 不會跳脫參數內的雙引號，prompt 會被切成多個參數。
  */
-export const buildLauncherScript = ({ executable, argsFile, env = {}, title }) => {
+export const buildLauncherScript = ({ executable, argsFile, env = {}, title, ownerFile }) => {
   const lines = [
     '$ErrorActionPreference = "Continue"',
     '[Console]::InputEncoding = [System.Text.Encoding]::UTF8',
@@ -47,7 +47,9 @@ export const buildLauncherScript = ({ executable, argsFile, env = {}, title }) =
     `$__psi.Arguments = [System.IO.File]::ReadAllText(${psQuote(argsFile)}, [System.Text.Encoding]::UTF8)`,
     '$__psi.UseShellExecute = $false',
     '$__psi.WorkingDirectory = (Get-Location).ProviderPath',
+    ...(ownerFile ? [`[System.IO.File]::WriteAllText(${psQuote(ownerFile)}, [string]$PID)`] : []),
     '[System.Diagnostics.Process]::Start($__psi).WaitForExit()',
+    ...(ownerFile ? [`Remove-Item -LiteralPath ${psQuote(ownerFile)} -ErrorAction SilentlyContinue`] : []),
   );
   return `${lines.join('\r\n')}\r\n`;
 };
@@ -143,6 +145,7 @@ export const launchInTerminal = async ({
   wtPath = detectWindowsTerminal(),
   shellPath,
   platform = process.platform,
+  ownerFile,
 }) => {
   const hasPrompt = typeof prompt === 'string' && prompt.length > 0;
   const promptArgs = hasPrompt ? [...(promptFlag ? [promptFlag] : []), prompt] : [];
@@ -155,7 +158,8 @@ export const launchInTerminal = async ({
   const argsFile = path.join(taskDir, 'args.txt');
   await fs.writeFile(argsFile, commandLine, 'utf8');
   const scriptPath = path.join(taskDir, 'launch.ps1');
-  const script = buildLauncherScript({ executable, argsFile, env, title });
+  if (ownerFile) await fs.mkdir(path.dirname(ownerFile), { recursive: true });
+  const script = buildLauncherScript({ executable, argsFile, env, title, ownerFile });
   await fs.writeFile(scriptPath, `\uFEFF${script}`, 'utf8');
 
   const spec = buildTerminalCommand({ scriptPath, cwd, title, mode, splitDirection, wtPath, shellPath, platform });
