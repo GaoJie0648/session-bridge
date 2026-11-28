@@ -16,7 +16,7 @@ const write = (file, content) => {
   return file;
 };
 
-test('Codex checks mtime across midnight and skips older date directories', async (t) => {
+test('Codex finds sessions by mtime, including ones resumed from an older date directory', async (t) => {
   const fixture = createFixture();
   t.after(fixture.cleanup);
   const now = new Date(2026, 0, 1, 0, 10);
@@ -29,13 +29,17 @@ test('Codex checks mtime across midnight and skips older date directories', asyn
     setMtime(file, date);
     return file;
   };
+  const sessionsDir = path.join(fixture.codexRoot, 'sessions');
+  for (const file of fs.readdirSync(sessionsDir, { recursive: true })) {
+    if (file.endsWith('.jsonl')) setMtime(path.join(sessionsDir, file), new Date(2000, 0, 1));
+  }
   const previousDay = ['2025', '12', '31'];
   const recent = writeSession(previousDay, CODEX_ID, since);
   const today = writeSession(['2026', '01', '01'], CODEX_SUBAGENT_ID, now);
   const old = writeSession(previousDay, CODEX_SUBAGENT_ID, new Date(+since - 1_000));
-  const outside = writeSession(['2025', '12', '27'], CODEX_ID, now);
-  const expected = (await provider.listSessions()).filter(({ file }) => file === recent || file === today);
-  assert.equal(expected.length, 2);
+  const resumed = writeSession(['2025', '12', '27'], '019a0000-0000-7000-8000-000000000001', now);
+  const expected = (await provider.listSessions()).filter(({ file }) => [recent, today, resumed].includes(file));
+  assert.equal(expected.length, 3);
   const reads = t.mock.method(fs, 'createReadStream');
 
   const sessions = await provider.listRecentSessions({ since: +since });
@@ -43,8 +47,8 @@ test('Codex checks mtime across midnight and skips older date directories', asyn
   assert.deepEqual(sessions.toSorted((a, b) => a.file.localeCompare(b.file)),
     expected.toSorted((a, b) => a.file.localeCompare(b.file)));
   const filesRead = reads.mock.calls.map(({ arguments: [file] }) => file);
-  assert.ok(filesRead.includes(recent) && filesRead.includes(today));
-  assert.ok(!filesRead.includes(old) && !filesRead.includes(outside));
+  assert.ok([recent, today, resumed].every((file) => filesRead.includes(file)));
+  assert.ok(!filesRead.includes(old));
 });
 
 test('Claude only opens transcripts whose mtime meets the cutoff', async (t) => {

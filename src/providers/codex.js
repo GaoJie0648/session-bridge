@@ -125,51 +125,25 @@ const lookup = async (root, id) => {
   return hit ? describeSession(path.join(hit.parentPath, hit.name), await readTitles(root)) : null;
 };
 
-export const listCodexSessions = async (root = defaultCodexRoot()) => {
+const rolloutFiles = async (root) => {
   const dir = path.join(root, 'sessions');
   if (!fs.existsSync(dir)) return [];
   const dirents = await fsp.readdir(dir, { recursive: true, withFileTypes: true });
-  const files = dirents
+  return dirents
     .filter((dirent) => dirent.isFile() && SESSION_FILE.test(dirent.name))
     .map((dirent) => path.join(dirent.parentPath, dirent.name));
+};
+
+export const listCodexSessions = async (root = defaultCodexRoot()) => {
+  const files = await rolloutFiles(root);
   const titles = await readTitles(root);
   const sessions = await Promise.all(files.map((file) => orElse(describeSession, null)(file, titles)));
   return sessions.filter(Boolean);
 };
 
-const localDay = (date) => [date.getFullYear(), date.getMonth() + 1, date.getDate()]
-  .map((part, index) => String(part).padStart(index === 0 ? 4 : 2, '0')).join('/');
-
-const utcDay = (date) => date.toISOString().slice(0, 10).replaceAll('-', '/');
-
-const recentRollouts = async (dir, firstDay, lastDay, prefix = '') => {
-  const entries = await fsp.readdir(dir, { withFileTypes: true }).catch((error) => {
-    if (error.code === 'ENOENT') return [];
-    throw error;
-  });
-  if (prefix.length === 10) {
-    return entries.filter((entry) => entry.isFile() && SESSION_FILE.test(entry.name))
-      .map((entry) => path.join(dir, entry.name));
-  }
-  const datePart = prefix ? /^\d{2}$/ : /^\d{4}$/;
-  const children = entries.filter((entry) => entry.isDirectory() && datePart.test(entry.name))
-    .map(({ name }) => ({ name, date: prefix ? `${prefix}/${name}` : name }))
-    .filter(({ date }) => date >= firstDay.slice(0, date.length) && date <= lastDay.slice(0, date.length));
-  return (await Promise.all(children.map(({ name, date }) =>
-    recentRollouts(path.join(dir, name), firstDay, lastDay, date)))).flat();
-};
-
+// 續跑的 session 會寫回最初日期目錄裡的檔案，所以不能只看近期日期；只做 stat 的全量掃描成本很低
 const listRecentCodexSessions = async (root, since) => {
-  const cutoff = new Date(since);
-  const now = new Date();
-  if (!Number.isFinite(+cutoff)) return [];
-  // 日期目錄可能使用本地或 UTC 日期，並保留前一天的 rollout 供跨午夜更新。
-  const previousLocal = new Date(cutoff.getFullYear(), cutoff.getMonth(), cutoff.getDate() - 1);
-  const previousUtc = new Date(+cutoff - 86_400_000);
-  const firstDay = [localDay(previousLocal), utcDay(previousUtc)].sort()[0];
-  const lastDay = [localDay(now), utcDay(now)].sort().at(-1);
-  const files = await recentRollouts(path.join(root, 'sessions'), firstDay, lastDay);
-  const candidates = (await Promise.all(files.map(async (file) => ({
+  const candidates = (await Promise.all((await rolloutFiles(root)).map(async (file) => ({
     file, stat: await statRecentFile(file, since),
   })))).filter(({ stat }) => stat);
   if (!candidates.length) return [];
