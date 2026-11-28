@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import { pruneStorage } from './cleanup.js';
@@ -13,6 +13,7 @@ import { createTaskStore } from './task-store.js';
 import { createTaskTools } from './tasks.js';
 import { detectWindowsTerminal } from './terminal.js';
 import { createUsageTools } from './usage.js';
+import { isMainModule } from './util.js';
 import { waitForMessages } from './waiter.js';
 
 const help = `session-bridge-cli — 跨工具前台終端協作管理工具
@@ -224,8 +225,7 @@ export const runCli = async (argv = process.argv.slice(2), { home = defaultHome(
   throw new Error(`不支援的指令：${action}（使用 --help 查看用法）`);
 };
 
-const isDirectRun = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
-if (isDirectRun) {
+if (isMainModule(import.meta.url)) {
   runCli()
     .then((output) => {
       if (output) process.stdout.write(output);

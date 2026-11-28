@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { pathToFileURL } from 'node:url';
 
 import { defaultHome } from './config.js';
 import { createMailbox } from './mailbox.js';
@@ -7,7 +6,7 @@ import { createMessaging } from './messaging.js';
 import { recordAgySessionMeta } from './providers/agy.js';
 import { createDefaultRegistry } from './providers/registry.js';
 import { createTaskStore } from './task-store.js';
-import { orElse, parseJson, truncate } from './util.js';
+import { isMainModule, orElse, parseJson, truncate } from './util.js';
 import { waitForMessages } from './waiter.js';
 
 const POLL_MS = 20_000;
@@ -182,8 +181,7 @@ export const runHook = async ({
   return provider.formatHookOutput({ event: parsed.event });
 };
 
-const isDirectRun = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
-if (isDirectRun) {
+if (isMainModule(import.meta.url)) {
   const source = process.argv[2];
   readStdin()
     .then((rawInput) => runHook({ source, rawInput }))

@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 import { createMailbox } from './mailbox.js';
 import { createMessaging } from './messaging.js';
@@ -9,7 +9,7 @@ import { runAgyTurn, runCodexTurn } from './managed-providers.js';
 import { recordAgySessionMeta } from './providers/agy.js';
 import { createDefaultRegistry } from './providers/registry.js';
 import { createTaskStore } from './task-store.js';
-import { atomicJson, logError, readJsonOr, truncate } from './util.js';
+import { atomicJson, isMainModule, logError, readJsonOr, truncate } from './util.js';
 
 const workerFile = fileURLToPath(import.meta.url);
 const serverFile = fileURLToPath(new URL('./server.js', import.meta.url));
@@ -140,7 +140,7 @@ export const runManagedTask = async ({
   });
 };
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMainModule(import.meta.url)) {
   await runManagedTask({ id: process.argv[2], runId: process.argv[3] }).catch((error) => {
     logError(error);
     process.exitCode = 1;

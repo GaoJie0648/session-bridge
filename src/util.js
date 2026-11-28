@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import readline from 'node:readline';
+import { fileURLToPath } from 'node:url';
 
 export const UUID_PATTERN = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 // 保留舊匯出名稱相容；新 provider 可在 adapter 中指定較寬鬆的 idPattern
@@ -80,6 +81,19 @@ export const orElse = (fn, fallback) => async (...args) => {
   } catch (error) {
     logError(error);
     return fallback;
+  }
+};
+
+/**
+ * 判斷模組是否為直接執行的入口；npm link 或 npm i -g 的 bin 經過連結，argv 與 import.meta.url 的路徑會不同，要比實際路徑
+ * @param {string} moduleUrl import.meta.url
+ */
+export const isMainModule = (moduleUrl) => {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(moduleUrl));
+  } catch {
+    return false;
   }
 };
 
