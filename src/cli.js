@@ -180,7 +180,7 @@ export const runCli = async (argv = process.argv.slice(2), { home = defaultHome(
     });
     return values.json
       ? `${JSON.stringify(stats, null, 2)}\n`
-      : `清理完成：移除任務 ${stats.tasksRemoved} 筆、過期訊息 ${stats.messagesRemoved} 則、空信箱目錄 ${stats.mailboxesRemoved} 個。\n`;
+      : `清理完成：移除任務 ${stats.tasksRemoved} 筆、過期訊息 ${stats.messagesRemoved} 則、空信箱目錄 ${stats.mailboxesRemoved} 個、過期收據 ${stats.receiptsRemoved} 筆。\n`;
   }
 
   if (action === 'wait') {

@@ -496,3 +496,13 @@ describe('usage summary and storage cleanup', () => {
     assert.match(waited, /wait 喚醒測試/);
   });
 });
+
+test('prune text summary reports removed receipts', async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'session-bridge-prune-'));
+  try {
+    const output = await runCli(['prune'], { home });
+    assert.match(output, /過期收據 0 筆/);
+  } finally {
+    await fs.rm(home, { recursive: true, force: true });
+  }
+});
