@@ -72,7 +72,7 @@ describe('launcher script', () => {
   });
 
   test('records the launcher PID while the CLI runs and removes it afterwards', () => {
-    const script = buildLauncherScript({ executable: 'C:\\agy\\agy.exe', argsFile: 'C:\\tmp\\args.txt', ownerFile: 'C:\\h\\owner.pid' });
+    const script = buildLauncherScript({ executable: 'C:\\agy\\agy.exe', argsFile: 'C:\\tmp\\args.txt', ownerFiles: ['C:\\h\\owner.pid'] });
     const lines = script.split('\r\n');
     const write = lines.findIndex((line) => line.includes("WriteAllText('C:\\h\\owner.pid', [string]$PID)"));
     const start = lines.findIndex((line) => line.includes('WaitForExit()'));

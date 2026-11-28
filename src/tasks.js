@@ -7,7 +7,7 @@ import { isActive, launchManaged, managedWorkerExited } from './managed-task.js'
 import { verifyHint } from './messaging.js';
 import { createDefaultRegistry } from './providers/registry.js';
 import { createReceipts } from './receipts.js';
-import { liveOwner, ownedMessage, ownerFile } from './session-owner.js';
+import { claimSession, ownedMessage, ownerFile, ownerState, taskOwnerFile } from './session-owner.js';
 import { createTaskStore } from './task-store.js';
 import { launchInTerminal } from './terminal.js';
 
@@ -96,7 +96,10 @@ export const createTaskTools = ({
       },
       mode,
       splitDirection: config.terminal.splitDirection ?? 'auto',
-      ...(resumeSessionId ? { ownerFile: ownerFile(store.root, task.provider, resumeSessionId) } : {}),
+      ownerFiles: [
+        taskOwnerFile(store.dir(task.id)),
+        ...(resumeSessionId ? [ownerFile(store.root, task.provider, resumeSessionId)] : []),
+      ],
     });
     return store.update(task.id, { launcher: launched.launcher });
   };
@@ -146,7 +149,8 @@ export const createTaskTools = ({
     }
   };
 
-  const resumeTask = async ({ id, provider, prompt, model, effort, terminal_mode, execution_mode, auto_approve }, commit) => store.withLaunchLock(id, async () => {
+  // 續接前的檢查：不能續接執行中的背景任務，也不能續接仍開在某個終端的 session
+  const planResume = async ({ id, provider, model, effort, terminal_mode, execution_mode }) => {
     const existing = currentTaskState(await store.read(id));
     if (existing.executionMode === 'managed' && isActive(existing)) throw new Error('背景任務正在執行，完成後才能續接。');
     const nextProvider = provider ?? existing.provider;
@@ -161,8 +165,13 @@ export const createTaskTools = ({
       effort: effort ?? (nextProvider === existing.provider ? existing.effort : undefined),
     });
     const resumeSessionId = existing.sessions?.[nextProvider];
-    const owner = resumeSessionId ? await liveOwner(store.root, nextProvider, resumeSessionId) : null;
-    if (owner) throw new Error(ownedMessage(owner));
+    const taskOwner = await ownerState(taskOwnerFile(store.dir(id)));
+    if (taskOwner.state === 'alive') throw new Error(ownedMessage(taskOwner.pid));
+    return { existing, nextProvider, executionMode, config, resolved, resumeSessionId };
+  };
+
+  const applyResume = async ({ id, prompt, terminal_mode, auto_approve }, plan, commit) => {
+    const { existing, nextProvider, executionMode, config, resolved, resumeSessionId } = plan;
     const updated = await store.update(id, {
       provider: nextProvider,
       model: resolved.model ?? null,
@@ -191,6 +200,16 @@ export const createTaskTools = ({
       await store.update(id, { status: 'failed', error: error.message });
       throw error;
     }
+  };
+
+  // 與 top 共用同一份開啟保留；背景續接不寫開啟標記，避免短回合後的下一次續接被擋 30 秒
+  const resumeTask = (params, commit) => store.withLaunchLock(params.id, async () => {
+    const plan = await planResume(params);
+    const run = () => applyResume(params, plan, commit);
+    if (!plan.resumeSessionId) return run();
+    return claimSession({
+      home: store.root, source: plan.nextProvider, id: plan.resumeSessionId, mark: plan.executionMode === 'terminal',
+    }, run);
   });
 
   const get = async ({ id }) => currentTaskState(await store.read(id));

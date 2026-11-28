@@ -9,7 +9,7 @@ import { initialState, reduce } from '../src/dashboard/state.js';
 import { renderFollow, renderList } from '../src/dashboard/render.js';
 import { displayWidth, fit } from '../src/dashboard/text.js';
 import { buildPaneCommand, openRow } from '../src/dashboard/open.js';
-import { ownerFile } from '../src/session-owner.js';
+import { ownerFile, taskOwnerFile } from '../src/session-owner.js';
 import { runCli } from '../src/cli.js';
 import { createTaskStore } from '../src/task-store.js';
 
@@ -214,13 +214,14 @@ describe('open', () => {
   let live = [];
   let files = {};
   let bin = {};
+  let scripts = {};
   const registry = {
     isValidSessionId: (source, id) => /^[0-9a-f-]{36}$/.test(id),
     get: (name) => ({
       liveSessions: name === 'claude' ? async () => live : undefined,
       findSession: async (id) => (files[id] ? { id, file: files[id] } : null),
       listSessions: async () => [],
-      buildLaunchSpec: ({ resumeSessionId, model }) => ({ executable: bin[name] ?? process.execPath, args: ['resume', resumeSessionId, ...(model ? ['-m', model] : [])], promptFlag: null }),
+      buildLaunchSpec: ({ resumeSessionId, model }) => ({ executable: bin[name] ?? process.execPath, args: [...(scripts[name] ? [scripts[name]] : []), 'resume', resumeSessionId, ...(model ? ['-m', model] : [])], promptFlag: null }),
     }),
   };
   const launcher = async (options) => { launches.push(options); return { launcher: 'wt:tab' }; };
@@ -233,7 +234,7 @@ describe('open', () => {
     await fs.utimes(file, old, old);
     return file;
   };
-  beforeEach(() => { launches.length = 0; live = []; files = {}; bin = {}; });
+  beforeEach(() => { launches.length = 0; live = []; files = {}; bin = {}; scripts = {}; });
 
   test('re-reads the task and refuses one that is running now, even with force', async () => {
     await addTask({ n: 1, status: 'running', executionMode: 'managed', managedPid: process.pid, sessions: { codex: ID(9) } });
@@ -252,7 +253,7 @@ describe('open', () => {
     await open(taskRow(1));
     assert.equal(launches.length, 1);
     assert.equal(launches[0].executable, process.execPath);
-    assert.equal(launches[0].ownerFile, ownerFile(home, 'codex', ID(9)));
+    assert.deepEqual(launches[0].ownerFiles, [ownerFile(home, 'codex', ID(9))]);
     assert.deepEqual(launches[0].args, ['resume', ID(9), '-m', 'gpt-x']);
     assert.equal(launches[0].prompt, undefined);
     assert.equal(launches[0].cwd, projectA);
@@ -265,8 +266,8 @@ describe('open', () => {
     await addTask({ n: 1, status: 'completed', executionMode: 'managed', sessions: { codex: ID(9) } });
     const results = await Promise.allSettled([open(taskRow(1)), open(taskRow(1))]);
     assert.deepEqual(results.map((r) => r.status).sort(), ['fulfilled', 'rejected']);
-    assert.match(results.find((r) => r.status === 'rejected').reason.message, /正在從儀表板開啟/);
-    await assert.rejects(open(taskRow(1), { force: true }), /正在從儀表板開啟/);
+    assert.match(results.find((r) => r.status === 'rejected').reason.message, /正在開啟中/);
+    await assert.rejects(open(taskRow(1), { force: true }), /正在開啟中/);
     await open(taskRow(1), { now: Date.now() + 31_000 });
     assert.equal(launches.length, 2);
   });
@@ -294,6 +295,17 @@ describe('open', () => {
     await addTask({ n: 1, provider: 'agy', status: 'completed', executionMode: 'terminal', sessions: { agy: ID(9) } });
     await assert.rejects(open({ ...taskRow(1), provider: 'agy' }), /bridge:agy 00000000/);
     await open({ ...taskRow(1), provider: 'agy' }, { force: true });
+    assert.equal(launches.length, 1);
+  });
+
+  test('a terminal task with a live launcher is refused even with force, and opens once it has exited', async () => {
+    files[ID(9)] = await oldFile('agy.jsonl');
+    await addTask({ n: 2, provider: 'agy', status: 'completed', executionMode: 'terminal', sessions: { agy: ID(9) } });
+    const row = { ...taskRow(2), provider: 'agy' };
+    await fs.writeFile(taskOwnerFile(store.dir(ID(2))), String(process.pid));
+    await assert.rejects(open(row, { force: true }), new RegExp(`PID ${process.pid}`));
+    await fs.writeFile(taskOwnerFile(store.dir(ID(2))), String(2 ** 31 - 2));
+    await open(row);
     assert.equal(launches.length, 1);
   });
 
@@ -328,6 +340,13 @@ describe('open', () => {
     await assert.rejects(open({ ...row, cwd: '//evil-host/share/repo' }, { platform: 'win32' }), /本機/);
     bin = { claude: 'claude' };
     await assert.rejects(open(row), /安裝路徑/);
+    bin = {};
+    scripts = { claude: 'codex.js' };
+    await assert.rejects(open(row), /安裝路徑/);
+    scripts = {};
+    const link = path.join(projectB, 'link');
+    await fs.symlink(projectA, link, process.platform === 'win32' ? 'junction' : 'dir');
+    await assert.rejects(open({ ...row, cwd: link }), /符號連結或 junction/);
     assert.equal(launches.length, 0);
   });
 

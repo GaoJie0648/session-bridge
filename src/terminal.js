@@ -31,7 +31,7 @@ const assertLaunchable = (executable, commandLine) => {
  * 產生暫存啟動腳本，以預先跳脫好的命令列直接啟動目標 CLI，並在 CLI 結束後保留終端互動。
  * 不用 `& exe @args`：Windows PowerShell 5.1 不會跳脫參數內的雙引號，prompt 會被切成多個參數。
  */
-export const buildLauncherScript = ({ executable, argsFile, env = {}, title, ownerFile }) => {
+export const buildLauncherScript = ({ executable, argsFile, env = {}, title, ownerFiles = [] }) => {
   const lines = [
     '$ErrorActionPreference = "Continue"',
     '[Console]::InputEncoding = [System.Text.Encoding]::UTF8',
@@ -47,9 +47,9 @@ export const buildLauncherScript = ({ executable, argsFile, env = {}, title, own
     `$__psi.Arguments = [System.IO.File]::ReadAllText(${psQuote(argsFile)}, [System.Text.Encoding]::UTF8)`,
     '$__psi.UseShellExecute = $false',
     '$__psi.WorkingDirectory = (Get-Location).ProviderPath',
-    ...(ownerFile ? [`[System.IO.File]::WriteAllText(${psQuote(ownerFile)}, [string]$PID)`] : []),
+    ...ownerFiles.map((file) => `[System.IO.File]::WriteAllText(${psQuote(file)}, [string]$PID)`),
     '[System.Diagnostics.Process]::Start($__psi).WaitForExit()',
-    ...(ownerFile ? [`Remove-Item -LiteralPath ${psQuote(ownerFile)} -ErrorAction SilentlyContinue`] : []),
+    ...ownerFiles.map((file) => `Remove-Item -LiteralPath ${psQuote(file)} -ErrorAction SilentlyContinue`),
   );
   return `${lines.join('\r\n')}\r\n`;
 };
@@ -145,7 +145,7 @@ export const launchInTerminal = async ({
   wtPath = detectWindowsTerminal(),
   shellPath,
   platform = process.platform,
-  ownerFile,
+  ownerFiles = [],
 }) => {
   const hasPrompt = typeof prompt === 'string' && prompt.length > 0;
   const promptArgs = hasPrompt ? [...(promptFlag ? [promptFlag] : []), prompt] : [];
@@ -158,8 +158,8 @@ export const launchInTerminal = async ({
   const argsFile = path.join(taskDir, 'args.txt');
   await fs.writeFile(argsFile, commandLine, 'utf8');
   const scriptPath = path.join(taskDir, 'launch.ps1');
-  if (ownerFile) await fs.mkdir(path.dirname(ownerFile), { recursive: true });
-  const script = buildLauncherScript({ executable, argsFile, env, title, ownerFile });
+  await Promise.all(ownerFiles.map((file) => fs.mkdir(path.dirname(file), { recursive: true })));
+  const script = buildLauncherScript({ executable, argsFile, env, title, ownerFiles });
   await fs.writeFile(scriptPath, `\uFEFF${script}`, 'utf8');
 
   const spec = buildTerminalCommand({ scriptPath, cwd, title, mode, splitDirection, wtPath, shellPath, platform });

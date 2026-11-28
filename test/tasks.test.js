@@ -15,7 +15,7 @@ import { openManagedRpc, UserActionRequired } from '../src/managed-rpc.js';
 import { launchManaged, runManagedTask } from '../src/managed-task.js';
 import { createMessaging } from '../src/messaging.js';
 import { createDefaultRegistry } from '../src/providers/registry.js';
-import { ownerFile } from '../src/session-owner.js';
+import { openDir, ownerFile, taskOwnerFile } from '../src/session-owner.js';
 import { createTaskStore } from '../src/task-store.js';
 import { createTaskTools } from '../src/tasks.js';
 import { buildTerminalCommand } from '../src/terminal.js';
@@ -277,11 +277,22 @@ describe('foreground task dispatch, model/effort, and hook lifecycle', () => {
     assert.ok(launched[3].args.includes('--resume'));
     assert.ok(launched[3].args.includes(CLAUDE_ID));
     assert.ok(launched[3].args.includes('low'));
-    assert.equal(launched[3].ownerFile, ownerFile(home, 'claude', CLAUDE_ID));
+    assert.deepEqual(launched[3].ownerFiles, [taskOwnerFile(store.dir(claudeTask.id)), ownerFile(home, 'claude', CLAUDE_ID)]);
 
-    // 原生 CLI 仍開著（持有者 PID 存活）時，resume_task 不能再開第二個
+    // 剛由 top 開啟、PowerShell 還沒寫下 PID 的空檔，resume_task 也不能再開
+    await fs.mkdir(openDir(home, 'claude', CLAUDE_ID), { recursive: true });
+    await fs.writeFile(path.join(openDir(home, 'claude', CLAUDE_ID), 'opened.json'), JSON.stringify({ at: Date.now() }));
+    const before = await store.read(claudeTask.id);
+    await assert.rejects(tasks.resume({ id: claudeTask.id, prompt: '再跑一次' }), /正在開啟中/);
+    assert.deepEqual(await store.read(claudeTask.id), before);
+    await fs.rm(openDir(home, 'claude', CLAUDE_ID), { recursive: true, force: true });
+
+    // 原生 CLI 仍開著（session 或任務的持有者 PID 存活）時，resume_task 不能再開第二個
     await fs.mkdir(path.dirname(ownerFile(home, 'claude', CLAUDE_ID)), { recursive: true });
     await fs.writeFile(ownerFile(home, 'claude', CLAUDE_ID), String(process.pid));
+    await assert.rejects(tasks.resume({ id: claudeTask.id, prompt: '再跑一次' }), /已由 session-bridge 開在另一個終端/);
+    await fs.rm(ownerFile(home, 'claude', CLAUDE_ID));
+    await fs.writeFile(taskOwnerFile(store.dir(claudeTask.id)), String(process.pid));
     await assert.rejects(tasks.resume({ id: claudeTask.id, prompt: '再跑一次' }), /已由 session-bridge 開在另一個終端/);
     assert.equal(launched.length, 4);
   });
