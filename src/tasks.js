@@ -38,7 +38,7 @@ const resolveExecution = (provider, executionMode, terminalMode, previousMode) =
   return mode;
 };
 
-const currentTaskState = (task) => task.executionMode === 'managed' && isActive(task) && managedWorkerExited(task)
+export const currentTaskState = (task) => task.executionMode === 'managed' && isActive(task) && managedWorkerExited(task)
   ? { ...task, status: 'failed', error: '背景程序在回報之前結束，可用 resume_task 重試。' }
   : task;
 

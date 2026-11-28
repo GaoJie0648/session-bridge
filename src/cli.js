@@ -5,6 +5,7 @@ import { parseArgs } from 'node:util';
 
 import { pruneStorage } from './cleanup.js';
 import { defaultHome, loadConfig, saveConfig } from './config.js';
+import { createDashboardDeps, openDashboardPane, runDashboard } from './dashboard/index.js';
 import { createMailbox } from './mailbox.js';
 import { createMessaging } from './messaging.js';
 import { createDefaultRegistry } from './providers/registry.js';
@@ -19,6 +20,8 @@ const help = `session-bridge-cli — 跨工具前台終端協作管理工具
   init [--providers claude,codex,agy] [--no-mcp] [--no-hooks]
                                        初始化設定檔並一次安裝各工具的 MCP Server 與 hook
   doctor [--json]                      檢查 wt、各 CLI 執行檔、MCP 與 hook 設定狀態
+  top [--all] [--split] [--interval 2000]
+                                       即時儀表板：看各工具的任務與近期 session，可跟看對話或在新分頁接手；--split 在右側分割窗格開啟
   tasks [--all] [--json]               列出派發的任務摘要
   show <task-id> [--json]              顯示單一任務詳細資訊與用量
   usage [--days 7] [--source all] [--json]
@@ -83,6 +86,8 @@ export const runCli = async (argv = process.argv.slice(2), { home = defaultHome(
       'messages-days': { type: 'string' },
       timeout: { type: 'string' },
       'poll-ms': { type: 'string' },
+      split: { type: 'boolean' },
+      interval: { type: 'string' },
     },
   });
 
@@ -95,6 +100,19 @@ export const runCli = async (argv = process.argv.slice(2), { home = defaultHome(
   const usageTools = createUsageTools({ registry, taskStore, home });
   const hookScriptPath = fileURLToPath(new URL('./hook.js', import.meta.url));
   const serverScriptPath = fileURLToPath(new URL('./server.js', import.meta.url));
+
+  if (action === 'top') {
+    const cwd = process.cwd();
+    if (values.split) {
+      const message = await openDashboardPane({
+        wtPath: detectWindowsTerminal(env), cwd, node: process.execPath, cli: fileURLToPath(import.meta.url), all: values.all,
+      });
+      return `${message}\n`;
+    }
+    const intervalMs = values.interval ? Math.max(500, Number(values.interval) || 2000) : 2000;
+    await runDashboard({ ...createDashboardDeps({ home, registry, store: taskStore, cwd }), intervalMs, all: values.all });
+    return '';
+  }
 
   if (action === 'init') {
     const config = await saveConfig(await loadConfig(home), home);
