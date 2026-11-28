@@ -38,6 +38,13 @@
 - 前台任務會追蹤整個 session，不只第一回合：新回合開始時狀態回到 `running`，每回合結束都會更新 `output`。agy 把工作放到背景執行而先結束回合時，狀態是 `waiting_background`（`pendingBackground` 為未完成數量），中途回覆不轉寄；背景工作全部完成的那一回合結束時，才標記 `completed` 並把最後回覆送回發起端。注意：背景工作如果是 dev server 這類不會結束的程序，任務會一直停在 `waiting_background`，請用 `get_task` 查看進度。
 - `send_message` 可把訊息排入 agy 信箱。對閒置的 agy 任務，可用背景 `resume_task` 續接原對話並取信。
 
+### 儀表板接手規則
+
+- 接手會在新的 Windows Terminal 分頁以原生 CLI 續接選取的 session，不送出新的 prompt。
+- 已確認仍開著的 session 一律拒絕，`O` 也不能略過：背景任務回合進行中、session-bridge 開的前台分頁仍在執行（啟動腳本會記錄自己的 PID，CLI 結束後刪除）、剛開啟的 30 秒內。`resume_task` 遵守同樣的規則。
+- 無法確認時要按 `O`：在 session-bridge 之外開的 Codex / agy session、Claude 即時登錄顯示仍開著、一分鐘內有寫入。
+- 只接手本機磁碟上的工作目錄；路徑含分號、符號連結或 junction，或找不到 CLI 的絕對安裝路徑時拒絕。
+
 ### 防重複送出與可靠投遞
 
 - `send_message`、`start_task`、`resume_task` 可帶選填的 `request_id`（英數字、`-` 與 `_`，最多 128 字）。逾時或斷線後用同一個 `request_id` 重送不會重複執行：已完成時，`send_message` 回傳第一次的結果，`start_task` / `resume_task` 回傳該任務目前的狀態；仍在處理或無法確認前次結果時會說明原因而不重跑；參數不同則拒絕。紀錄存於 `~/.session-bridge/receipts/`，固定保留 7 天（不受 `retention` 設定影響）。
@@ -66,6 +73,12 @@ node src/cli.js init
 
 # 檢查 wt、claude、codex、agy 的執行檔、MCP 與 hook 狀態
 node src/cli.js doctor
+
+# 即時儀表板：各工具的任務與近期 session（Enter 跟看對話、o 在新分頁接手、O 強制、a 切換專案範圍、q 離開）
+node src/cli.js top
+node src/cli.js top --all --interval 5000
+# 在目前 Windows Terminal 視窗右側開分割窗格執行儀表板
+node src/cli.js top --split
 
 # 查看任務與近期用量
 node src/cli.js tasks
