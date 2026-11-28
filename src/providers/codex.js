@@ -104,7 +104,7 @@ const readTitles = async (root) => {
 const describeSession = async (file, titles, stat) => {
   const meta = await firstRecord(file);
   const payload = meta?.type === 'session_meta' ? meta.payload : null;
-  if (!payload || !file.endsWith(`-${payload.id}.jsonl`)) return null;
+  if (!payload || !UUID_PATTERN.test(payload.id ?? '') || !file.endsWith(`-${payload.id}.jsonl`)) return null;
   if (payload.source && typeof payload.source === 'object') return null;
   const { mtime } = stat ?? await fsp.stat(file);
   return {

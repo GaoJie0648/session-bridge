@@ -103,13 +103,13 @@ export const runCli = async (argv = process.argv.slice(2), { home = defaultHome(
 
   if (action === 'top') {
     const cwd = process.cwd();
+    const intervalMs = values.interval ? Math.min(60_000, Math.max(500, Math.trunc(Number(values.interval)) || 2000)) : 2000;
     if (values.split) {
       const message = await openDashboardPane({
-        wtPath: detectWindowsTerminal(env), cwd, node: process.execPath, cli: fileURLToPath(import.meta.url), all: values.all,
+        wtPath: detectWindowsTerminal(env), cwd, node: process.execPath, cli: fileURLToPath(import.meta.url), all: values.all, intervalMs,
       });
       return `${message}\n`;
     }
-    const intervalMs = values.interval ? Math.max(500, Number(values.interval) || 2000) : 2000;
     await runDashboard({ ...createDashboardDeps({ home, registry, store: taskStore, cwd }), intervalMs, all: values.all });
     return '';
   }

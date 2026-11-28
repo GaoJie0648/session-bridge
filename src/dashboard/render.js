@@ -82,7 +82,9 @@ export const renderFollow = (target, entries, { width, height, message }) => {
   const room = Math.max(1, height - 2 - footer.length);
   const lines = [];
   for (const entry of [...entries].reverse()) {
-    const block = wrap(`[${ROLE[entry.role] ?? entry.role}] ${entry.text}`, width);
+    // 只取畫面放得下的尾段，超長訊息不會整段折行
+    const text = String(entry.text ?? '').slice(-room * width * 2);
+    const block = wrap(`[${ROLE[entry.role] ?? entry.role}] ${text}`, width).slice(-(room - lines.length));
     lines.unshift(...block);
     if (lines.length >= room) break;
   }

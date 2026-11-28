@@ -138,3 +138,14 @@ test('the registry starts providers in parallel, logs failures, and sorts surviv
   assert.deepEqual(started, [{ since }, { since }]);
   assert.match(stderr.mock.calls[0].arguments[0], /無法讀取 session/);
 });
+
+test('Codex ignores sessions whose metadata id is not a plain UUID', async (t) => {
+  const fixture = createFixture();
+  t.after(fixture.cleanup);
+  const id = `x’y-${CODEX_ID}`;
+  const file = path.join(fixture.codexRoot, 'sessions', '2026', '11', '28', `rollout-${id}.jsonl`);
+  write(file, JSON.stringify({ type: 'session_meta', payload: { id, timestamp: new Date().toISOString() } }) + '\n');
+  const provider = createDefaultRegistry(fixture).get('codex');
+  assert.ok(!(await provider.listSessions()).some((session) => session.id === id));
+  assert.ok(!(await provider.listRecentSessions({ since: 0 })).some((session) => session.id === id));
+});

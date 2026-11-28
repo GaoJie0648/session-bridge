@@ -97,6 +97,13 @@ describe('collectSnapshot', () => {
     assert.equal(row.attention, true);
   });
 
+  test('keeps a background task whose worker died long after its last update waiting for you', async () => {
+    await addTask({ n: 5, status: 'running', executionMode: 'managed', managedPid: 2 ** 31 - 2, updatedAt: ago(3 * 3_600_000) });
+    const [row] = (await snapshot(fakeRegistry())).tasks;
+    assert.equal(row.status, 'failed');
+    assert.equal(row.attention, true);
+  });
+
   test('keeps only the most recent finished tasks', async () => {
     for (let n = 10; n < 25; n += 1) await addTask({ n, status: 'completed', updatedAt: ago(n * 1_000) });
     const result = await snapshot(fakeRegistry(), { finishedLimit: 3 });
@@ -203,61 +210,117 @@ describe('render', () => {
 
 describe('open', () => {
   const launches = [];
+  let live = [];
+  let files = {};
   const registry = {
+    isValidSessionId: (source, id) => /^[0-9a-f-]{36}$/.test(id),
     get: (name) => ({
+      liveSessions: name === 'claude' ? async () => live : undefined,
+      findSession: async (id) => (files[id] ? { id, file: files[id] } : null),
+      listSessions: async () => [],
       buildLaunchSpec: ({ resumeSessionId, model }) => ({ executable: `${name}.exe`, args: ['resume', resumeSessionId, ...(model ? ['-m', model] : [])], promptFlag: null }),
     }),
   };
   const launcher = async (options) => { launches.push(options); return { launcher: 'wt:tab' }; };
-  beforeEach(() => { launches.length = 0; });
+  const open = (row, options = {}) => openRow(row, { registry, store, launcher, home, now: Date.now(), wtPath: 'wt.exe', ...options });
+  const taskRow = (n) => ({ kind: 'task', id: ID(n), provider: 'codex' });
+  const oldFile = async (name) => {
+    const file = path.join(home, name);
+    await fs.writeFile(file, '{}');
+    const old = new Date(Date.now() - 600_000);
+    await fs.utimes(file, old, old);
+    return file;
+  };
+  beforeEach(() => { launches.length = 0; live = []; files = {}; });
 
-  test('refuses to open a task that is still running', async () => {
-    const row = { kind: 'task', id: ID(1), provider: 'codex', status: 'running', active: true, executionMode: 'managed', sessionId: ID(9), cwd: projectA };
-    await assert.rejects(openRow(row, { registry, launcher, home, now: NOW }), /執行/);
+  test('re-reads the task and refuses one that is running now, even with force', async () => {
+    await addTask({ n: 1, status: 'running', executionMode: 'managed', managedPid: process.pid, sessions: { codex: ID(9) } });
+    await assert.rejects(open({ ...taskRow(1), status: 'completed', active: false }, { force: true }), /執行/);
     assert.equal(launches.length, 0);
   });
 
   test('refuses a task that has no native session yet', async () => {
-    const row = { kind: 'task', id: ID(1), provider: 'codex', status: 'failed', active: false, sessionId: null, cwd: projectA };
-    await assert.rejects(openRow(row, { registry, launcher, home, now: NOW }), /session/);
+    await addTask({ n: 1, status: 'failed', executionMode: 'managed' });
+    await assert.rejects(open(taskRow(1)), /session/);
   });
 
-  test('opens a finished task in a native terminal without sending a prompt', async () => {
-    const row = { kind: 'task', id: ID(1), provider: 'codex', status: 'completed', active: false, executionMode: 'managed', sessionId: ID(9), cwd: projectA, model: 'gpt-x' };
-    await openRow(row, { registry, launcher, home, now: NOW });
+  test('opens a finished background task in a native terminal without a prompt', async () => {
+    files[ID(9)] = await oldFile('codex.jsonl');
+    await addTask({ n: 1, status: 'completed', executionMode: 'managed', sessions: { codex: ID(9) }, model: 'gpt-x' });
+    await open(taskRow(1));
     assert.equal(launches.length, 1);
     assert.equal(launches[0].executable, 'codex.exe');
     assert.deepEqual(launches[0].args, ['resume', ID(9), '-m', 'gpt-x']);
     assert.equal(launches[0].prompt, undefined);
     assert.equal(launches[0].cwd, projectA);
+    assert.equal(launches[0].wtPath, 'wt.exe');
     assert.equal(launches[0].env.SESSION_BRIDGE_TASK_ID, undefined);
   });
 
+  test('a second open of the same session needs force, also when two opens race', async () => {
+    files[ID(9)] = await oldFile('codex.jsonl');
+    await addTask({ n: 1, status: 'completed', executionMode: 'managed', sessions: { codex: ID(9) } });
+    const results = await Promise.allSettled([open(taskRow(1)), open(taskRow(1))]);
+    assert.deepEqual(results.map((r) => r.status).sort(), ['fulfilled', 'rejected']);
+    assert.match(results.find((r) => r.status === 'rejected').reason.message, /剛從儀表板開啟/);
+    await open(taskRow(1), { force: true });
+    assert.equal(launches.length, 2);
+  });
+
+  test('refuses a session written to within the last minute unless forced', async () => {
+    files[ID(9)] = path.join(home, 'fresh.jsonl');
+    await fs.writeFile(files[ID(9)], '{}');
+    await addTask({ n: 1, status: 'completed', executionMode: 'managed', sessions: { codex: ID(9) } });
+    await assert.rejects(open(taskRow(1)), /一分鐘內/);
+  });
+
   test('points a terminal task to its tab unless forced', async () => {
-    const row = { kind: 'task', id: ID(1), provider: 'agy', status: 'completed', active: false, executionMode: 'terminal', sessionId: ID(9), cwd: projectA };
-    await assert.rejects(openRow(row, { registry, launcher, home, now: NOW }), /bridge:agy 00000000/);
-    await openRow(row, { registry, launcher, home, now: NOW, force: true });
+    files[ID(9)] = await oldFile('agy.jsonl');
+    await addTask({ n: 1, provider: 'agy', status: 'completed', executionMode: 'terminal', sessions: { agy: ID(9) } });
+    await assert.rejects(open({ ...taskRow(1), provider: 'agy' }), /bridge:agy 00000000/);
+    await open({ ...taskRow(1), provider: 'agy' }, { force: true });
     assert.equal(launches.length, 1);
   });
 
-  test('refuses a session that is live or just active', async () => {
-    const live = { kind: 'session', id: ID(3), source: 'claude', live: 'idle', cwd: projectA, updatedAt: ago(600_000) };
-    await assert.rejects(openRow(live, { registry, launcher, home, now: NOW }), /開啟/);
-    const busy = { kind: 'session', id: ID(4), source: 'codex', live: null, cwd: projectA, updatedAt: ago(5_000) };
-    await assert.rejects(openRow(busy, { registry, launcher, home, now: NOW }), /活動/);
-    const quiet = { kind: 'session', id: ID(5), source: 'codex', live: null, cwd: projectA, updatedAt: ago(600_000) };
-    await openRow(quiet, { registry, launcher, home, now: NOW });
+  test('re-checks Claude live status before opening a session', async () => {
+    const file = await oldFile('claude.jsonl');
+    const row = { kind: 'session', id: ID(3), source: 'claude', live: null, cwd: projectA, file };
+    live = [{ id: ID(3), status: 'idle' }];
+    await assert.rejects(open(row), /其他視窗/);
+    live = [];
+    await open(row);
+    assert.equal(launches.length, 1);
+  });
+
+  test('always asks for force on Codex or agy sessions it cannot confirm are closed', async () => {
+    const file = await oldFile('codex.jsonl');
+    const row = { kind: 'session', id: ID(5), source: 'codex', live: null, cwd: projectA, file };
+    await assert.rejects(open(row), /無法確認/);
+    await open(row, { force: true });
     assert.deepEqual(launches[0].args, ['resume', ID(5)]);
   });
 
-  test('builds a Windows Terminal split pane running the dashboard', () => {
-    const spec = buildPaneCommand({ wtPath: 'wt.exe', cwd: projectA, node: 'node.exe', cli: 'C:/x/cli.js', all: true });
-    assert.equal(spec.command, 'wt.exe');
-    assert.deepEqual(spec.args, ['-w', '0', 'split-pane', '-V', '--title', 'session-bridge', '-d', projectA, 'node.exe', 'C:/x/cli.js', 'top', '--all']);
+  test('refuses invalid session ids, missing or unsafe directories, and missing Windows Terminal', async () => {
+    const file = await oldFile('claude.jsonl');
+    const row = { kind: 'session', id: ID(3), source: 'claude', live: null, cwd: projectA, file };
+    await assert.rejects(open({ ...row, id: `x’y-${ID(3)}` }), /id/);
+    await assert.rejects(open({ ...row, cwd: path.join(projectA, 'missing') }), /工作目錄/);
+    const semicolon = path.join(projectA, 'a;b');
+    await fs.mkdir(semicolon);
+    await assert.rejects(open({ ...row, cwd: semicolon }), /;/);
+    await assert.rejects(open(row, { wtPath: null, platform: 'win32' }), /Windows Terminal/);
+    assert.equal(launches.length, 0);
   });
 
-  test('explains how to run the dashboard when Windows Terminal is missing', () => {
+  test('builds a Windows Terminal split pane running the dashboard', () => {
+    const spec = buildPaneCommand({ wtPath: 'wt.exe', cwd: projectA, node: 'node.exe', cli: 'C:/x/cli.js', all: true, intervalMs: 5000 });
+    assert.equal(spec.command, 'wt.exe');
+    assert.deepEqual(spec.args, ['-w', '0', 'split-pane', '-V', '--title', 'session-bridge', '-d', projectA, 'node.exe', 'C:/x/cli.js', 'top', '--interval', '5000', '--all']);
+  });
+
+  test('refuses a split pane when Windows Terminal is missing or a path contains a semicolon', () => {
     assert.throws(() => buildPaneCommand({ wtPath: null, cwd: projectA, node: 'node', cli: 'cli.js' }), /session-bridge-cli top/);
+    assert.throws(() => buildPaneCommand({ wtPath: 'wt.exe', cwd: 'C:/a;b', node: 'node', cli: 'cli.js' }), /;/);
   });
 });
 
@@ -312,6 +375,55 @@ describe('runDashboard', () => {
     assert.match(written.at(-1), /一分鐘內還有活動/);
     input.write('q');
     await done;
+  });
+
+  test('ignores a slow transcript read that finishes after switching to another session', async () => {
+    const { runDashboard } = await import('../src/dashboard/app.js');
+    const { input, output, written } = await fakeTerminal();
+    const rowA = { kind: 'session', id: ID(1), provider: 'codex', source: 'codex', live: null, title: 'A', updatedAt: new Date().toISOString() };
+    const rowB = { ...rowA, id: ID(2), title: 'B' };
+    let releaseA;
+    const done = runDashboard({
+      input, output, intervalMs: 10_000,
+      collect: async () => ({ generatedAt: Date.now(), all: false, tasks: [], sessions: [rowA, rowB] }),
+      readEntries: (row) => (row.id === ID(1)
+        ? new Promise((resolve) => { releaseA = () => resolve([{ role: 'assistant', text: 'A 的舊內容' }]); })
+        : Promise.resolve([{ role: 'assistant', text: 'B 的內容' }])),
+      open: async () => {},
+    });
+    await tick();
+    input.emit('keypress', undefined, { name: 'return' });
+    await tick();
+    input.emit('keypress', undefined, { name: 'escape' });
+    input.emit('keypress', undefined, { name: 'down' });
+    input.emit('keypress', undefined, { name: 'return' });
+    releaseA();
+    await tick();
+    await tick();
+    assert.match(written.at(-1), /B 的內容/);
+    assert.doesNotMatch(written.at(-1), /A 的舊內容/);
+    input.emit('keypress', undefined, { name: 'c', ctrl: true });
+    await done;
+  });
+
+  test('survives a huge multi-line message and restores the terminal when input ends', async () => {
+    const { runDashboard } = await import('../src/dashboard/app.js');
+    const { input, output, written } = await fakeTerminal();
+    const row = { kind: 'session', id: ID(3), provider: 'codex', source: 'codex', live: null, title: 's', updatedAt: new Date().toISOString() };
+    const done = runDashboard({
+      input, output, intervalMs: 10_000,
+      collect: async () => ({ generatedAt: Date.now(), all: false, tasks: [], sessions: [row] }),
+      readEntries: async () => [{ role: 'assistant', text: `${'行\n'.repeat(300_000)}最後一行` }],
+      open: async () => {},
+    });
+    await tick();
+    input.emit('keypress', undefined, { name: 'return' });
+    await tick();
+    assert.match(written.at(-1), /最後一行/);
+    input.end();
+    await done;
+    assert.deepEqual(input.raw, [true, false]);
+    assert.match(written.at(-1), /\x1b\[\?1049l/);
   });
 
   test('refuses to start without an interactive terminal', async () => {

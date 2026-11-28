@@ -20,7 +20,7 @@ const toTaskRow = (task, now) => {
     provider: task.provider,
     status: task.status,
     executionMode: task.executionMode ?? 'terminal',
-    attention: fresh && (NEEDS_USER.has(task.status) || (task.status === 'failed' && age < RECENT_MS)),
+    attention: fresh && (NEEDS_USER.has(task.status) || (task.status === 'failed' && (age < RECENT_MS || task.workerDied))),
     active: fresh && ACTIVE.has(task.status),
     stale: pending && !fresh,
     title: firstLine(task.prompt),
@@ -81,7 +81,11 @@ export const collectSnapshot = async ({
   store, registry, listRecent, cwd, all = false, now = Date.now(), finishedLimit = FINISHED_LIMIT,
 }) => {
   const inScope = (dir) => all || isWithin(dir, cwd);
-  const tasks = (await store.list()).map(currentTaskState);
+  // 背景程序死掉是現在才推導出來的，任務的更新時間仍是舊的，另外標記以免被當成早已結束
+  const tasks = (await store.list()).map((raw) => {
+    const task = currentTaskState(raw);
+    return task.status === raw.status ? task : { ...task, workerDied: true };
+  });
   const owned = new Set(tasks.flatMap((task) => Object.entries(task.sessions ?? {})
     .map(([source, id]) => `${source}:${String(id).toLowerCase()}`)));
   const rows = tasks.filter((task) => inScope(task.cwd)).map((task) => toTaskRow(task, now)).sort(newestFirst);
